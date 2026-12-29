@@ -1,0 +1,194 @@
+{
+  "cssVars": {
+    "theme": {
+      "radius-micro": "0.25rem",
+      "radius-sm": "0.375rem",
+      "radius": "0.5rem",
+      "radius-lg": "0.75rem",
+      "radius-xl": "1rem",
+      "radius-full": "999px"
+    },
+    "light": {
+      "background": "#ffffff",
+      "foreground": "#20212b",
+      "card": "#f7f8fa",
+      "card-foreground": "#20212b",
+      "popover": "#ffffff",
+      "popover-foreground": "#20212b",
+
+      "sidebar": "#f3f4f8",
+      "sidebar-foreground": "#20212b",
+      "sidebar-accent": "#e3e6f4",
+      "sidebar-accent-foreground": "#20212b",
+      "sidebar-border": "#e2e4eb",
+      "sidebar-ring": "#505aca",
+
+      "rail": "#fafbfd",
+      "panel": "#f7f8fa",
+      "field": "#ffffff",
+      "control": "#ffffff",
+
+      "primary": "#555fcf",
+      "primary-hover": "#626dd7",
+      "primary-active": "#4a52bc",
+      "primary-light": "#eef0fc",
+      "primary-foreground": "#ffffff",
+      "action": "#505aca",
+
+      "secondary": "#f3f4f8",
+      "secondary-foreground": "#20212b",
+
+      "muted": "#f3f4f8",
+      "muted-foreground": "#676c7b",
+
+      "accent": "#e3e6f4",
+      "accent-foreground": "#20212b",
+
+      "surface-subtle": "#f7f8fa",
+      "surface-hover": "#eef0f7",
+      "surface-active": "#e4e7f2",
+      "surface-selected": "#e3e6f4",
+
+      "text-secondary": "#4b505f",
+      "text-tertiary": "#727686",
+      "text-disabled": "#a4a8b6",
+
+      "border": "#d7dae2",
+      "border-subtle": "#ebedf2",
+      "border-line": "#e2e4eb",
+      "input": "#d7dae2",
+      "ring": "#505aca",
+
+      "success": "#137b61",
+      "success-light": "#e7f6f1",
+      "success-foreground": "#ffffff",
+
+      "warning": "#a45d07",
+      "warning-light": "#fff7e9",
+      "warning-foreground": "#ffffff",
+
+      "destructive": "#b33c25",
+      "destructive-hover": "#9b321e",
+      "destructive-light": "#fdeee9",
+      "destructive-foreground": "#ffffff",
+
+      "meter-empty": "#e2e4ee",
+      "chart-bar": "#6772dc",
+
+      "project-1": "#676fdd",
+      "project-1-soft": "#eceeff",
+      "project-2": "#21997c",
+      "project-2-soft": "#e5f6f1",
+      "project-3": "#c47d3f",
+      "project-3-soft": "#fcf1e6",
+      "project-4": "#b55289",
+      "project-4-soft": "#fbeaf3",
+      "project-5": "#3b82f6",
+      "project-6": "#16a34a",
+      "project-7": "#e05246",
+      "project-8": "#64748b",
+
+      "tooltip": "#20212b",
+      "tooltip-foreground": "#ffffff",
+      "scrim": "rgba(20, 22, 45, 0.28)",
+
+      "swatch-light-canvas": "#ffffff",
+      "swatch-light-sidebar": "#f0f2f7",
+      "swatch-light-bar": "#b8bdd0",
+      "swatch-dark-canvas": "#1b1c20",
+      "swatch-dark-sidebar": "#141519",
+      "swatch-dark-bar": "#636776"
+    },
+    "dark": {
+      "background": "#1b1c20",
+      "foreground": "#f1f2f5",
+      "card": "#212228",
+      "card-foreground": "#f1f2f5",
+      "popover": "#23252c",
+      "popover-foreground": "#f1f2f5",
+
+      "sidebar": "#16171b",
+      "sidebar-foreground": "#f1f2f5",
+      "sidebar-accent": "#30323c",
+      "sidebar-accent-foreground": "#f1f2f5",
+      "sidebar-border": "#303137",
+      "sidebar-ring": "#a3afff",
+
+      "rail": "#1a1b20",
+      "panel": "#212228",
+      "field": "#1d1e23",
+      "control": "#272930",
+
+      "primary": "#6771de",
+      "primary-hover": "#7580ed",
+      "primary-active": "#5864ce",
+      "primary-light": "#292c46",
+      "primary-foreground": "#ffffff",
+      "action": "#a4acff",
+
+      "secondary": "#272930",
+      "secondary-foreground": "#f1f2f5",
+
+      "muted": "#272930",
+      "muted-foreground": "#9b9daa",
+
+      "accent": "#30323c",
+      "accent-foreground": "#f1f2f5",
+
+      "surface-subtle": "#212228",
+      "surface-hover": "#282a33",
+      "surface-active": "#323540",
+      "surface-selected": "#30323c",
+
+      "text-secondary": "#bfc0cd",
+      "text-tertiary": "#878b99",
+      "text-disabled": "#595c68",
+
+      "border": "#3d3e48",
+      "border-subtle": "#2a2b31",
+      "border-line": "#303137",
+      "input": "#3d3e48",
+      "ring": "#a3afff",
+
+      "success": "#63cfab",
+      "success-light": "#1b2e29",
+      "success-foreground": "#10211c",
+
+      "warning": "#efb866",
+      "warning-light": "#2d261c",
+      "warning-foreground": "#1f180e",
+
+      "destructive": "#ff947c",
+      "destructive-hover": "#ffaa96",
+      "destructive-light": "#33201d",
+      "destructive-foreground": "#21100d",
+
+      "meter-empty": "#393b45",
+      "chart-bar": "#808bf4",
+
+      "project-1": "#939aff",
+      "project-1-soft": "#282a42",
+      "project-2": "#58c5aa",
+      "project-2-soft": "#1d312d",
+      "project-3": "#ecae74",
+      "project-3-soft": "#332820",
+      "project-4": "#df94bb",
+      "project-4-soft": "#32222c",
+      "project-5": "#60a5fa",
+      "project-6": "#4ade80",
+      "project-7": "#f87171",
+      "project-8": "#94a3b8",
+
+      "tooltip": "#2d3039",
+      "tooltip-foreground": "#f1f2f5",
+      "scrim": "rgba(9, 10, 16, 0.52)",
+
+      "swatch-light-canvas": "#ffffff",
+      "swatch-light-sidebar": "#f0f2f7",
+      "swatch-light-bar": "#b8bdd0",
+      "swatch-dark-canvas": "#1b1c20",
+      "swatch-dark-sidebar": "#141519",
+      "swatch-dark-bar": "#636776"
+    }
+  }
+}

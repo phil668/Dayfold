@@ -1,0 +1,526 @@
+import { expect, open, test } from "nsh/test";
+
+test("desktop workbench defaults to English Work, fills full viewport height, filters issues, and toggles board view", async () => {
+  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  await app.waitFor("Dayfold");
+  await app.waitFor("Work");
+  await app.waitFor("修复支付后订单状态不刷新");
+  await app.waitFor("Today's hours");
+
+  // Verify zero empty gap at the bottom of the window (sidebar stretches to full 860pt)
+  const sidebar = app.layout("id:desktop-sidebar")!;
+  expect(sidebar).toBeDefined();
+  expect(Math.round(sidebar.y + sidebar.height)).toBe(860);
+
+  // Switch scope tabs (SegmentedControl wrapping Tabs)
+  await app.press("label:Backlog");
+  await app.waitFor("评估短信验证的替代方案");
+  await app.press("label:Active cycle");
+  await app.waitFor("修复支付后订单状态不刷新");
+
+  // Priority filter DropdownMenu
+  await app.press("label:Filter by priority");
+  await app.press("text:High priority");
+  await app.waitFor("补充弱网下的支付异常提示");
+
+  await app.press("label:Filter by priority");
+  await app.press("text:All priorities");
+  await app.waitFor("接入新设备登录验证");
+
+  // Starts in 3-column Kanban board view by default; toggle to list view and back
+  await app.waitFor("id:board-column-in_progress");
+  await app.waitFor("label:Switch to list view");
+  await app.press("label:Switch to list view");
+  await app.waitFor("label:Switch to board view");
+  await app.press("label:Switch to board view");
+  await app.waitFor("id:board-column-in_progress");
+});
+
+test("creates an issue with Linear composer (auto-focused title) and logs >4h progress with auto-split", async () => {
+  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  await app.waitFor("Work");
+
+  // Open New Issue composer — title input should be auto-focused immediately
+  await app.press("id:topbar-new-issue");
+  await app.waitFor("id:issue-title-input");
+  await app.keyboard.press("a");
+  await app.keyboard.press("b");
+  expect(app.value("id:issue-title-input")).toBe("ab");
+  await app.clear("id:issue-title-input");
+
+  // Change priority pill Select inside composer
+  await app.press("label:Priority");
+  await app.press("text:High priority");
+
+  await app.type("id:issue-title-input", "支持支付结果页离线缓存回显");
+  await app.type("id:issue-desc-input", "断网重连后优先展示最近一次已确认状态");
+  await app.press("id:issue-submit-btn");
+
+  // Lands on IssueDetailView for newly created PAY-48
+  await app.waitFor("PAY-48");
+  await app.waitFor("支持支付结果页离线缓存回显");
+
+  // Log 5.5h progress — activity input should auto-focus immediately
+  await app.press("id:detail-log-progress");
+  await app.waitFor("id:log-activity-input");
+  await app.keyboard.press("z");
+  expect(app.value("id:log-activity-input")).toBe("z");
+  await app.clear("id:log-activity-input");
+  await app.type("id:log-activity-input", "实现支付状态本地持久化与回显验证");
+  await app.type("id:log-hours-input", "5.5");
+  await app.waitFor("Auto-splits into 4 h + 1.5 h on Excel export");
+
+  await app.press("label:More options");
+  await app.waitFor("id:log-deliverable-input");
+  await app.press("id:log-submit-btn");
+
+  await app.waitFor("5.5 h total");
+  expect(app.texts().some((t) => t.includes("Splits to 4 h + 1.5 h"))).toBe(true);
+});
+
+test("imports PM .xlsm template, maps resources, resolves review item, and exports lossless .xlsm", async () => {
+  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  await app.waitFor("Dayfold");
+
+  // Navigate to Monthly Timesheet
+  await app.press("id:nav-month");
+  await app.waitFor("December 2026");
+
+  // Open Template Inspector and import sample PM .xlsm workbook
+  await app.press("Import template…");
+  await app.waitFor("id:import-sample-xlsm-btn");
+  await app.press("id:import-sample-xlsm-btn");
+  await app.waitFor("Staff V02766 · 劉粵");
+  await app.waitFor("PM project catalog (參數設置 · 6)");
+
+  // Map all projects & December logs to assigned allocation P443-H25AY
+  await app.press("id:map-all-to-P443-H25AY");
+  // Verify project mapping Select stays strictly inside its container without text overflow
+  const mapSelect = app.layout("id:project-mapping-select-PAY")!;
+  expect(mapSelect).toBeDefined();
+  expect(mapSelect.width).toBeLessThanOrEqual(290);
+  await app.press("Done");
+
+  // Only 1 intentional missing-deliverable record remains; filter & fix it
+  await app.waitFor("1 to review");
+  await app.press("id:month-toggle-problems");
+  await app.waitFor("梳理新设备验证流程");
+  await app.press("梳理新设备验证流程");
+
+  // "More options" auto-expands because this record has a blocking error
+  await app.waitFor("id:log-deliverable-input");
+  await app.type("id:log-deliverable-input", "输出新设备登录验证状态机文档");
+  await app.press("id:log-submit-btn");
+
+  await app.waitFor("Ready to export");
+
+  // Timesheet area keeps only the topbar icon-only export button (no text export button)
+  expect(app.texts()).not.toContain("Preview export…");
+  expect(app.texts()).not.toContain("Preview & export .xlsm");
+
+  // Open Export Preview via topbar export icon and write lossless .xlsm copy
+  await app.press("id:topbar-preview-export");
+  await app.waitFor("id:preview-export-commit-btn");
+  await app.press("id:preview-export-commit-btn");
+  await app.waitFor("Losslessly wrote 44 rows · 165.5 h");
+});
+
+test("mobile layout renders daily hours brief, bottom sheet, bottom tabs, and omits redundant sheet footer", async () => {
+  const app = await open("./App.tsx", { width: 390, height: 844 });
+  await app.waitFor("Today's hours");
+
+  // Open mobile Settings sheet — should NOT render a redundant bottom "Done" footer button
+  await app.press("id:topbar-open-prefs");
+  await app.waitFor("Appearance & language");
+  await app.waitFor("id:cloud-sync-status-row");
+  expect(app.shows("id:appearance-done-btn")).toBe(false);
+  expect(app.shows("id:cloud-sync-provider-select")).toBe(false);
+  await app.keyboard.press("escape");
+
+  await app.press("label:View daily hours breakdown");
+  await app.waitFor("Daily hours");
+  await app.press("Review monthly timesheet");
+  await app.waitFor("December 2026");
+});
+
+test("appearance cards, language Select, global shortcut, daily reminder, and centralized Command shortcuts dialog work cleanly", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
+  await app.waitFor("Work");
+
+  // Main workbench should have no stray inline shortcut badges and no sidebar footer template button
+  expect(app.texts()).not.toContain("⌘ K");
+  expect(app.texts()).not.toContain("C");
+  expect(app.texts()).not.toContain("L");
+  expect(app.texts()).not.toContain("Local SQLite");
+  expect(app.texts()).not.toContain("Local workspace");
+
+  // Sidebar settings icon should be titled "Settings" (not "Appearance & language")
+  expect(app.shows("label:Settings")).toBe(true);
+
+  // Command palette auto-focuses search input on click
+  await app.press("id:sidebar-search-btn");
+  await app.waitFor("id:command-palette");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:command-palette"));
+
+  // Open centralized shortcuts sheet via sidebar Command icon (includes Global quick log)
+  await app.press("id:sidebar-open-shortcuts");
+  await app.waitFor("Keyboard shortcuts");
+  await app.waitFor("Global quick log (anywhere)");
+  await app.waitFor("⌘ K");
+  await app.waitFor("⌥ ↑↓←→");
+  await app.press("id:shortcuts-close-btn");
+
+  // Open Settings (Appearance & Language) modal from sidebar footer button
+  await app.press("label:Settings");
+  await app.waitFor("Appearance & language");
+  await app.waitFor("id:global-shortcut-select");
+  await app.waitFor("id:daily-reminder-checkbox");
+
+  // Toggle global shortcut and daily reminder setting
+  await app.press("id:global-shortcut-select");
+  await app.press("text:⌥ Space");
+  await app.press("id:daily-reminder-checkbox");
+  await app.press("id:daily-reminder-checkbox");
+
+  // Switch appearance across Light and Dark cards
+  await app.press("id:choice-card-light");
+  await app.press("id:choice-card-dark");
+
+  // Switch interface language via Select to Simplified Chinese
+  await app.press("id:language-select");
+  await app.press("text:简体中文");
+  await app.waitFor("外观与语言");
+  await app.waitFor("工作");
+  await app.waitFor("今日工时");
+  expect(app.texts()).not.toContain("我的工作");
+  expect(app.texts()).not.toContain("我的项目");
+
+  // Switch interface language via Select to Traditional Chinese
+  await app.press("id:language-select");
+  await app.press("text:繁體中文");
+  await app.waitFor("外觀與語言");
+  await app.waitFor("今日工時");
+  await app.waitFor("專案");
+
+  // Switch back to English and close
+  await app.press("id:language-select");
+  await app.press("text:English");
+  await app.waitFor("Appearance & language");
+  await app.press("id:appearance-done-btn");
+  await app.waitFor("Work");
+  await app.waitFor("Today's hours");
+});
+
+test("kanban board cards support cross-column drag, intra-column reorder, Escape cancel, click, context menu, and non-shifting toast", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
+  await app.waitFor("Dayfold");
+
+  const sidebarBefore = app.layout("id:desktop-sidebar")!;
+  expect(Math.round(sidebarBefore.height)).toBe(860);
+
+  // Already starts in 3-column Kanban board view by default
+  await app.waitFor("id:board-column-in_progress");
+  await app.waitFor("id:board-card-PAY-47");
+  await app.waitFor("id:board-card-FIN-09");
+  await app.waitFor("id:board-card-PAY-42");
+
+  // 1. Mid-drag preview & insertion indicator + Escape cancels cleanly
+  const fin09Before = app.layout("id:board-card-FIN-09")!;
+  await app.dragAndHold("id:board-card-PAY-47", "id:board-card-FIN-09");
+  expect(app.shows("id:drag-preview-PAY-47")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:drag-preview-PAY-47"));
+  await app.drop();
+  const pay47AfterCancel = app.layout("id:board-card-PAY-47")!;
+  expect(pay47AfterCancel.x).toBeGreaterThan(fin09Before.x + 100);
+
+  // 2. Cross-column drag: drag PAY-47 from Todo onto FIN-09 in In progress
+  await app.drag("id:board-card-PAY-47", "id:board-card-FIN-09");
+  await app.waitFor("PAY-47 moved to In progress");
+
+  // Verify floating toast overlay does NOT push the sidebar upward
+  const sidebarDuringToast = app.layout("id:desktop-sidebar")!;
+  expect(Math.round(sidebarDuringToast.y)).toBe(Math.round(sidebarBefore.y));
+  expect(Math.round(sidebarDuringToast.height)).toBe(860);
+
+  const fin09Col = app.layout("id:board-column-in_progress")!;
+  const pay47Moved = app.layout("id:board-card-PAY-47")!;
+  expect(pay47Moved.x).toBeGreaterThanOrEqual(fin09Col.x);
+  expect(pay47Moved.x).toBeLessThan(fin09Col.x + fin09Col.width);
+
+  // 3. Intra-column reorder: drag FIN-09 below PAY-42 inside In progress
+  const fin09Pre = app.layout("id:board-card-FIN-09")!;
+  const pay42Pre = app.layout("id:board-card-PAY-42")!;
+  expect(fin09Pre.y).toBeLessThan(pay42Pre.y);
+  await app.drag("id:board-card-FIN-09", {
+    x: 0,
+    y: pay42Pre.y + pay42Pre.height * 0.8 - (fin09Pre.y + fin09Pre.height / 2),
+  });
+  await app.waitUntil(() => {
+    const a = app.layout("id:board-card-FIN-09");
+    const b = app.layout("id:board-card-PAY-42");
+    return Boolean(a && b && a.y > b.y);
+  });
+
+  // 4. Context menu move on desktop: right-click PAY-47 and move to Done
+  await app.rightClick("id:board-card-PAY-47");
+  await app.chooseMenuItem("Move to Done");
+  await app.waitFor("PAY-47 moved to Done");
+  const doneCol = app.layout("id:board-column-done")!;
+  const pay47Done = app.layout("id:board-card-PAY-47")!;
+  expect(pay47Done.x).toBeGreaterThanOrEqual(doneCol.x);
+  expect(pay47Done.x).toBeLessThan(doneCol.x + doneCol.width);
+
+  // 5. Normal click on a draggable card still opens IssueDetailView
+  await app.press("label:PAY-42 修复支付后订单状态不刷新");
+  await app.waitFor("id:detail-log-progress");
+});
+
+test("list view task rows support drag-and-drop across status groups", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
+  await app.press("label:Switch to list view");
+  await app.waitFor("id:issue-row-item-PAY-47");
+  await app.waitFor("id:list-group-header-in_progress");
+
+  await app.drag("id:issue-row-item-PAY-47", "id:list-group-header-in_progress");
+  await app.waitFor("PAY-47 moved to In progress");
+});
+
+test("project modal auto-focuses name input and uses visual color picker without system, icon, budget, or name placeholder", async () => {
+  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  await app.waitFor("Work");
+
+  // Open New Project dialog from sidebar "+" button — name input should auto-focus immediately
+  await app.press("label:New project");
+  await app.waitFor("id:project-modal");
+  await app.waitFor("id:project-color-picker");
+  await app.keyboard.press("x");
+  await app.keyboard.press("y");
+  expect(app.value("id:project-name-input")).toBe("xy");
+  await app.clear("id:project-name-input");
+
+  // Removed fields should not appear
+  expect(app.texts()).not.toContain("Default system");
+  expect(app.texts()).not.toContain("Project icon");
+  expect(app.texts()).not.toContain("Local budget (h)");
+
+  // Pick a preset color swatch and create a project
+  await app.press("id:color-swatch-project-5");
+  await app.type("id:project-name-input", "Design System");
+  await app.press("id:project-submit-btn");
+
+  await app.waitFor("Design System");
+  await app.waitFor("DEMO-04");
+});
+
+test("monthly timesheet calendar displays weekdays, China holidays/makeup workdays, benchmark, and day filtering", async () => {
+  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  await app.waitFor("Work");
+
+  await app.press("id:nav-month");
+  await app.waitFor("December 2026");
+  await app.waitFor("id:month-calendar-grid");
+  await app.waitFor("id:month-benchmark-card");
+
+  // Template notice banner can be closed cleanly
+  await app.waitFor("id:dismiss-template-banner");
+  await app.press("id:dismiss-template-banner");
+  await app.waitUntil(() => !app.shows("id:dismiss-template-banner"));
+
+  // Topbar export button is icon-only (no text label)
+  expect(app.shows("id:topbar-preview-export")).toBe(true);
+  expect(app.texts()).not.toContain("Preview export…");
+
+  // Monday-first headers and 23-workday benchmark (184 h) for Dec 2026
+  await app.waitFor("Mon");
+  await app.waitFor("Sun");
+  await app.waitFor("/ 184 h");
+  await app.waitFor("21 / 23");
+  await app.waitFor("Incomplete (1)");
+
+  // Verify pixel-exact vertical grid line alignment across all 5 weeks (Tuesday column: Dec 1, 8, 15, 22, 29)
+  const tueIds = [
+    "id:calendar-day-2026-12-01",
+    "id:calendar-day-2026-12-08",
+    "id:calendar-day-2026-12-15",
+    "id:calendar-day-2026-12-22",
+    "id:calendar-day-2026-12-29",
+  ];
+  const tueFirst = app.layout(tueIds[0])!;
+  for (const sel of tueIds.slice(1)) {
+    const cur = app.layout(sel)!;
+    expect(Math.abs(cur.x - tueFirst.x)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(cur.width - tueFirst.width)).toBeLessThanOrEqual(0.5);
+  }
+  // And Thursday column across row 1 (padded left) & row 5 (padded right): Dec 3 vs Dec 31
+  const dec03 = app.layout("id:calendar-day-2026-12-03")!;
+  const dec31 = app.layout("id:calendar-day-2026-12-31")!;
+  expect(Math.abs(dec03.x - dec31.x)).toBeLessThanOrEqual(0.5);
+  expect(Math.abs(dec03.width - dec31.width)).toBeLessThanOrEqual(0.5);
+
+  // Click Dec 28 cell to filter table to single day
+  await app.press("id:calendar-day-2026-12-28");
+  await app.waitFor("Dec 28 · Mon");
+  await app.press("id:calendar-day-2026-12-28");
+
+  // Step back to Oct 2026 to verify China National Day (Oct 1-7) & Oct 10 makeup workday (18 workdays = 144 h)
+  await app.press("id:month-prev-btn");
+  await app.waitFor("November 2026");
+  await app.press("id:month-prev-btn");
+  await app.waitFor("October 2026");
+  await app.waitFor("Nat'l");
+  await app.waitFor("Work");
+  await app.waitFor("/ 144 h");
+});
+
+test("new cycle modal uses DatePicker for start and end dates and auto-focuses name", async () => {
+  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  await app.waitFor("Work");
+
+  await app.press("id:nav-cycles");
+  await app.waitFor("label:New cycle");
+  await app.press("label:New cycle");
+  await app.waitFor("id:cycle-name-input");
+  await app.waitFor("id:cycle-start-date-picker");
+  await app.waitFor("id:cycle-end-date-picker");
+
+  // Open start DatePicker popover and pick day 19 (after Cycle 27 ending 01/17)
+  await app.press("id:cycle-start-date-picker");
+  await app.waitFor("text:19");
+  await app.press("text:19");
+  await app.waitFor("2027-01-19");
+
+  // Open end DatePicker popover and pick day 25
+  await app.press("id:cycle-end-date-picker");
+  await app.waitFor("text:25");
+  await app.press("text:25");
+  await app.waitFor("2027-01-25");
+
+  await app.press("Create cycle");
+  await app.waitFor("2027-01-19 – 2027-01-25");
+});
+
+test("log composer breadcrumb switches work items including standalone Leave (请假)", async () => {
+  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  await app.waitFor("Work");
+
+  // Open Log Progress from the daily rail
+  await app.press("id:rail-log-progress");
+  await app.waitFor("id:log-work-item-select");
+
+  // Click the breadcrumb to switch to another issue first
+  await app.press("id:log-work-item-select");
+  await app.waitFor("text:Leave");
+  await app.press("text:PAY-42  修复支付后订单状态不刷新");
+
+  // Click breadcrumb again and switch to Leave
+  await app.press("id:log-work-item-select");
+  await app.press("text:Leave");
+
+  // Leave mode exposes 8 h preset chip and allows optional reason
+  await app.waitFor("id:log-composer-dialog >> text:8 h");
+  await app.type("id:log-activity-input", "Annual leave");
+  await app.press("id:log-composer-dialog >> text:8 h");
+  await app.waitFor("Auto-splits into 4 h + 4 h on Excel export");
+  await app.press("id:log-submit-btn");
+
+  // Saved Leave record appears cleanly in today's work logs rail
+  await app.waitFor("Annual leave");
+  await app.waitFor("Leave");
+});
+
+test("sidebar projects support drag reorder and right-click context menu (rename, pin, delete with confirmation)", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
+  await app.waitFor("Work");
+  await app.waitFor("id:sidebar-project-item-PAY");
+  await app.waitFor("id:sidebar-project-item-ACC");
+  await app.waitFor("id:sidebar-project-item-FIN");
+
+  // 1. Drag FIN above PAY to reorder sidebar projects
+  const payPre = app.layout("id:sidebar-project-item-PAY")!;
+  const finPre = app.layout("id:sidebar-project-item-FIN")!;
+  expect(finPre.y).toBeGreaterThan(payPre.y);
+  await app.drag("id:sidebar-project-item-FIN", {
+    x: 0,
+    y: payPre.y + 4 - (finPre.y + finPre.height / 2),
+  });
+  await app.waitUntil(() => {
+    const a = app.layout("id:sidebar-project-item-FIN");
+    const b = app.layout("id:sidebar-project-item-PAY");
+    return Boolean(a && b && a.y < b.y);
+  });
+
+  // 2. Right-click ACC -> Rename inline
+  await app.rightClick("id:sidebar-project-item-ACC");
+  await app.chooseMenuItem("Rename");
+  await app.waitFor("id:sidebar-project-rename-input");
+  await app.clear("id:sidebar-project-rename-input");
+  await app.type("id:sidebar-project-rename-input", "Account Core");
+  await app.submit("id:sidebar-project-rename-input");
+  await app.waitFor("Account Core");
+
+  // 3. Right-click PAY -> Pin project (moves PAY to top with pin icon)
+  await app.rightClick("id:sidebar-project-item-PAY");
+  await app.chooseMenuItem("Pin project");
+  await app.waitFor("id:sidebar-project-pinned-PAY");
+  await app.waitUntil(() => {
+    const payNow = app.layout("id:sidebar-project-item-PAY");
+    const finNow = app.layout("id:sidebar-project-item-FIN");
+    return Boolean(payNow && finNow && payNow.y < finNow.y);
+  });
+
+  // 4. Right-click FIN -> Delete project… requires secondary confirmation
+  let seenDialogTitle = "";
+  app.onDialog((dlg) => {
+    seenDialogTitle = dlg.title ?? "";
+    return "Cancel";
+  });
+  await app.rightClick("id:sidebar-project-item-FIN");
+  await app.chooseMenuItem("Delete project…");
+  await app.waitUntil(() => seenDialogTitle.includes("商户对账"));
+  // Canceling keeps the project intact
+  expect(app.shows("id:sidebar-project-item-FIN")).toBe(true);
+
+  // Confirming deletes the project cleanly
+  app.onDialog(() => "Delete project");
+  await app.rightClick("id:sidebar-project-item-FIN");
+  await app.chooseMenuItem("Delete project…");
+  await app.waitUntil(() => !app.shows("id:sidebar-project-item-FIN"));
+});
+
+test("settings modal uses built-in Supabase cloud sync without manual provider selection", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
+  await app.waitFor("Work");
+
+  await app.press("label:Settings");
+  await app.waitFor("id:cloud-sync-status-row");
+  await app.waitFor("Automatic cloud sync active");
+  await app.waitFor("id:cloud-sync-now-btn");
+  expect(app.enabled("id:cloud-sync-now-btn")).toBe(true);
+
+  // User provider/endpoint/key inputs should no longer be rendered
+  expect(app.shows("id:cloud-sync-provider-select")).toBe(false);
+  expect(app.shows("id:cloud-sync-endpoint-input")).toBe(false);
+  expect(app.shows("id:cloud-sync-apikey-input")).toBe(false);
+});
