@@ -5,6 +5,7 @@ import {
   computed,
   Notifications,
   Picker,
+  platform,
   setColorScheme,
   signal,
   Storage,
@@ -49,7 +50,7 @@ import {
   type MessageKey,
   type ResolvedLocale,
 } from "./i18n";
-import { animateLayout, toast } from "./ui";
+import { animateLayout, isIOS, toast } from "./ui";
 
 export type NavDestination = "work" | "projects" | "project" | "cycles" | "cycle" | "month";
 export type WorkScope = "current" | "all" | "backlog";
@@ -348,7 +349,7 @@ const validationMapMemo = computed<Record<string, LogValidation>>(() => {
 });
 
 function scheduleAutoCloudSync() {
-  if (process.env.DAYFOLD_EPHEMERAL_TEST) return;
+  if (isIsolatedTestEnv()) return;
   const cfg = cloudSyncConfig();
   if (!cfg.autoSync || !isCloudSyncConfigured(cfg)) return;
   if (autoSyncTimer !== null) {
@@ -449,6 +450,23 @@ export const workTypes = () => workspace().workTypes;
 export const systems = () => workspace().systems;
 export const storageDir = () => workspace().storageDir;
 export const lastBackupDate = () => workspace().lastBackupDate ?? null;
+
+/** True when running under automated tests or inside an iOS Simulator (prevents auto-syncing to real cloud). */
+export function isIsolatedTestEnv(): boolean {
+  if (process.env.DAYFOLD_EPHEMERAL_TEST) return true;
+  const dir = storageDir();
+  if (
+    dir.includes("/CoreSimulator/") ||
+    dir.includes("/Caches/nsh/") ||
+    dir.includes("dayfold_ephemeral_")
+  ) {
+    return true;
+  }
+  if (platform.os === "ios" && dir.startsWith("/Users/")) {
+    return true;
+  }
+  return false;
+}
 
 export const currentPage = () => activePage();
 export const currentNavSection = (): "work" | "projects" | "cycles" | "month" => {
@@ -717,7 +735,7 @@ export async function runDailyHoursReminderCheck(
   let deliveredOsNotification = false;
   try {
     let perm = await Notifications.permission();
-    if (perm === "default") {
+    if (perm === "default" && !isIOS()) {
       perm = await Notifications.requestPermission();
     }
     if (perm === "granted") {
@@ -806,6 +824,44 @@ export function totalMinutesForIssue(issueId: string): number {
   return logsForIssue(issueId).reduce((acc, l) => acc + l.durationMinutes, 0);
 }
 
+/** Minutes logged for `issueId` on a specific date (defaults to `currentDate()`, e.g. today). */
+export function todayMinutesForIssue(
+  issueId: string,
+  dateIso: string = activeDate(),
+): number {
+  return logs()
+    .filter((l) => l.issueId === issueId && l.workDate === dateIso)
+    .reduce((acc, l) => acc + l.durationMinutes, 0);
+}
+
+/** Issues filtered by explicit scope/project/cycle without depending on global `activePage`. */
+export function issuesForScope(options: {
+  scope?: WorkScope;
+  projectId?: string | null;
+  cycleId?: string | null;
+  priority?: number;
+}): IssueRecord[] {
+  let list = issues();
+  if (options.projectId) {
+    list = list.filter((i) => i.projectId === options.projectId);
+  } else if (options.cycleId) {
+    list = list.filter((i) => i.cycleId === options.cycleId);
+  } else {
+    const scope = options.scope ?? workScope();
+    const curCycle = activeCycle();
+    if (scope === "current" && curCycle) {
+      list = list.filter((i) => i.cycleId === curCycle.id);
+    } else if (scope === "backlog") {
+      list = list.filter((i) => !i.cycleId);
+    }
+  }
+  const prio = options.priority ?? priorityFilter();
+  if (prio > 0) {
+    list = list.filter((i) => i.priority === prio);
+  }
+  return list;
+}
+
 export function visibleIssues(): IssueRecord[] {
   const page = activePage();
   const objId = selectedObjectId();
@@ -853,7 +909,44 @@ export function closeAllOverlays() {
   });
 }
 
+/** Optional iOS native navigation bridge registered by `IOSAppShell`. */
+export interface IOSNavBridge {
+  pushIssue: (issueId: string) => void;
+  pushProject: (projectId: string) => void;
+  pushCycle: (cycleId: string) => void;
+  selectTab: (tab: "work" | "projects" | "cycles" | "month") => void;
+  openSettings: () => void;
+  openSearch: () => void;
+  onIssueDeleted: (issueId: string) => void;
+  onProjectDeleted: (projectId: string) => void;
+}
+
+let iosNavBridge: IOSNavBridge | null = null;
+
+export function registerIOSNavBridge(bridge: IOSNavBridge | null) {
+  iosNavBridge = bridge;
+}
+
+export function getIOSNavBridge(): IOSNavBridge | null {
+  return iosNavBridge;
+}
+
 export function navigateTo(page: NavDestination, objectId: string | null = null) {
+  if (iosNavBridge) {
+    closeAllOverlays();
+    if (page === "project" && objectId) {
+      iosNavBridge.pushProject(objectId);
+      return;
+    }
+    if (page === "cycle" && objectId) {
+      iosNavBridge.pushCycle(objectId);
+      return;
+    }
+    if (page === "work" || page === "projects" || page === "cycles" || page === "month") {
+      iosNavBridge.selectTab(page);
+      return;
+    }
+  }
   batch(() => {
     closeAllOverlays();
     activePage.set(page);
@@ -870,6 +963,11 @@ export function navigateTo(page: NavDestination, objectId: string | null = null)
 }
 
 export function openIssueDetail(issueId: string) {
+  if (iosNavBridge) {
+    closeAllOverlays();
+    iosNavBridge.pushIssue(issueId);
+    return;
+  }
   batch(() => {
     closeAllOverlays();
     selectedIssueId.set(issueId);
@@ -1111,17 +1209,60 @@ export function saveIssueCommand(input: IssueInput): IssueRecord {
     priorityFilter.set(0);
     collapsedGroups.update((g) => ({ ...g, [saved.status]: false }));
     issueComposerState.set({ open: false, editingId: null, defaultStatus: "todo" });
-    if (!isEdit) {
+    if (!isEdit && !iosNavBridge) {
       selectedIssueId.set(saved.id);
       bumpMotion("enter");
     }
   });
+  if (!isEdit && iosNavBridge) {
+    iosNavBridge.pushIssue(saved.id);
+  }
   toast.success(
     isEdit
       ? t("toast.issueUpdated")
       : t("toast.issueCreated", { id: saved.identifier }),
   );
   return saved;
+}
+
+export function updateIssuePriorityQuick(issueId: string, priority: number) {
+  const existing = issueById(issueId);
+  if (!existing || existing.priority === priority) return;
+  try {
+    nativeStore.saveIssue({
+      id: existing.id,
+      title: existing.title,
+      description: existing.description,
+      projectId: existing.projectId,
+      cycleId: existing.cycleId ?? null,
+      status: existing.status,
+      priority,
+      labelIds: existing.labelIds,
+    });
+    refreshSnapshot();
+  } catch (err) {
+    toast.danger(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export function updateIssueCycleQuick(issueId: string, cycleId: string | null) {
+  const existing = issueById(issueId);
+  if (!existing || (existing.cycleId ?? null) === cycleId) return;
+  try {
+    nativeStore.saveIssue({
+      id: existing.id,
+      title: existing.title,
+      description: existing.description,
+      projectId: existing.projectId,
+      cycleId,
+      status: existing.status,
+      priority: existing.priority,
+      labelIds: existing.labelIds,
+    });
+    refreshSnapshot();
+  } catch (err) {
+    toast.danger(err instanceof Error ? err.message : String(err));
+  }
 }
 
 export function updateIssueStatusQuick(issueId: string, status: string) {
@@ -1250,6 +1391,7 @@ export function deleteIssueCommand(issueId: string) {
       }
       issueComposerState.set({ open: false, editingId: null, defaultStatus: "todo" });
     });
+    iosNavBridge?.onIssueDeleted(issueId);
     toast.info(t("toast.issueDeleted", { id: target?.identifier ?? "" }));
   } catch (err) {
     toast.danger(err instanceof Error ? err.message : String(err));
@@ -1322,11 +1464,16 @@ export function saveProjectCommand(input: ProjectInput): ProjectRecord {
   batch(() => {
     refreshSnapshot();
     projectModalState.set({ open: false, editingId: null });
-    activePage.set("project");
-    selectedObjectId.set(saved.id);
-    selectedIssueId.set(null);
-    bumpMotion("enter");
+    if (!iosNavBridge) {
+      activePage.set("project");
+      selectedObjectId.set(saved.id);
+      selectedIssueId.set(null);
+      bumpMotion("enter");
+    }
   });
+  if (!isEdit && iosNavBridge) {
+    iosNavBridge.pushProject(saved.id);
+  }
   toast.success(
     isEdit
       ? t("toast.projectUpdated")
@@ -1389,7 +1536,7 @@ export function deleteProjectCommand(projectId: string) {
     batch(() => {
       refreshSnapshot();
       projectModalState.set({ open: false, editingId: null });
-      if (selectedObjectId() === projectId) {
+      if (!iosNavBridge && selectedObjectId() === projectId) {
         navigateTo("work");
       }
       const curIssue = selectedIssueId() ? issueById(selectedIssueId()) : undefined;
@@ -1397,6 +1544,7 @@ export function deleteProjectCommand(projectId: string) {
         selectedIssueId.set(null);
       }
     });
+    iosNavBridge?.onProjectDeleted(projectId);
     toast.info(t("toast.projectDeleted"));
   } catch (err) {
     toast.danger(err instanceof Error ? err.message : String(err));
@@ -1409,11 +1557,16 @@ export function saveCycleCommand(input: CycleInput): CycleRecord {
   batch(() => {
     refreshSnapshot();
     cycleModalState.set({ open: false, editingId: null });
-    activePage.set("cycle");
-    selectedObjectId.set(saved.id);
-    selectedIssueId.set(null);
-    bumpMotion("enter");
+    if (!iosNavBridge) {
+      activePage.set("cycle");
+      selectedObjectId.set(saved.id);
+      selectedIssueId.set(null);
+      bumpMotion("enter");
+    }
   });
+  if (!isEdit && iosNavBridge) {
+    iosNavBridge.pushCycle(saved.id);
+  }
   toast.success(
     isEdit
       ? t("toast.cycleUpdated")

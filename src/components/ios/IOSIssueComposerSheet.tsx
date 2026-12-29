@@ -1,0 +1,364 @@
+import { signal, Text, View, type InputRef } from "nsh";
+import { Input as BaseInput } from "nsh/base";
+import {
+  activeCycle,
+  currentObjectId,
+  currentPage,
+  currentWorkScope,
+  cycleById,
+  cycles,
+  deleteIssueCommand,
+  issueById,
+  issueComposer,
+  priorityLabel,
+  projectById,
+  projects,
+  saveIssueCommand,
+  setIssueComposerOpen,
+  STATUS_ORDER,
+  statusLabel,
+  t,
+} from "../../store";
+import { confirmAction, Icon, PriorityBars, ProjectDot, StatusGlyph } from "../../ui";
+import { notifyHaptic, selectionHaptic } from "../../ui/platform";
+import {
+  IOSGroupedRow,
+  IOSGroupedSection,
+  IOSInsetSeparator,
+  IOSModalSheet,
+  IOSPickerSheet,
+  showIOSActionSheet,
+} from "../../ui/ios";
+
+function IOSIssueComposerContent(props: {
+  onBindActions: (actions: {
+    submit: () => void;
+    isDirty: () => boolean;
+    isSubmitting: () => boolean;
+  }) => void;
+}) {
+  const state = issueComposer();
+  const existing = state.editingId ? issueById(state.editingId) : undefined;
+
+  const initialProjectId =
+    existing?.projectId ??
+    (currentPage() === "project" && currentObjectId()
+      ? currentObjectId()!
+      : projects()[0]?.id ?? "");
+
+  const initialCycleId =
+    existing !== undefined
+      ? existing.cycleId ?? "__backlog__"
+      : currentPage() === "cycle" && currentObjectId()
+        ? currentObjectId()!
+        : currentWorkScope() === "backlog"
+          ? "__backlog__"
+          : activeCycle()?.id ?? "__backlog__";
+
+  const initialTitle = existing?.title ?? "";
+  const initialDesc = existing?.description ?? "";
+
+  const projectId = signal<string>(initialProjectId);
+  const title = signal<string>(initialTitle);
+  const description = signal<string>(initialDesc);
+  const status = signal<string>(existing?.status ?? state.defaultStatus ?? "todo");
+  const priority = signal<number>(existing?.priority ?? 2);
+  const cycleId = signal<string>(initialCycleId);
+  const error = signal<string | null>(null);
+  const submitting = signal<boolean>(false);
+
+  const projectPickerOpen = signal<boolean>(false);
+  const cyclePickerOpen = signal<boolean>(false);
+
+  let descRef: InputRef | undefined;
+
+  const selectedProject = () => projectById(projectId());
+  const selectedCycle = () =>
+    cycleId() === "__backlog__" ? undefined : cycleById(cycleId());
+
+  const isDirty = () =>
+    title() !== initialTitle || description() !== initialDesc;
+
+  const submit = () => {
+    if (submitting()) return;
+    const trimmed = title().trim();
+    if (!trimmed) {
+      error.set(t("issueComposer.titleRequired"));
+      notifyHaptic("error");
+      return;
+    }
+    if (!projectId()) {
+      error.set(t("issueComposer.projectRequired"));
+      notifyHaptic("error");
+      return;
+    }
+    submitting.set(true);
+    try {
+      saveIssueCommand({
+        id: existing?.id ?? null,
+        title: trimmed,
+        description: description(),
+        projectId: projectId(),
+        cycleId: cycleId() === "__backlog__" ? null : cycleId(),
+        status: status(),
+        priority: priority(),
+        labelIds: existing?.labelIds ?? null,
+      });
+      notifyHaptic("success");
+    } catch (err) {
+      error.set(err instanceof Error ? err.message : String(err));
+      notifyHaptic("error");
+    } finally {
+      submitting.set(false);
+    }
+  };
+
+  props.onBindActions({
+    submit,
+    isDirty,
+    isSubmitting: () => submitting(),
+  });
+
+  const pickStatus = async () => {
+    const chosen = await showIOSActionSheet({
+      title: t("issue.propStatus"),
+      cancelLabel: t("common.cancel"),
+      items: STATUS_ORDER.map((s) => ({
+        id: s,
+        label: status() === s ? `${statusLabel(s)} ✓` : statusLabel(s),
+      })),
+    });
+    if (chosen) {
+      selectionHaptic();
+      status.set(chosen);
+    }
+  };
+
+  const pickPriority = async () => {
+    const chosen = await showIOSActionSheet({
+      title: t("issue.propPriority"),
+      cancelLabel: t("common.cancel"),
+      items: [3, 2, 1].map((p) => ({
+        id: String(p),
+        label: priority() === p ? `${priorityLabel(p)} ✓` : priorityLabel(p),
+      })),
+    });
+    if (chosen) {
+      selectionHaptic();
+      priority.set(Number(chosen) || 2);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!existing) return;
+    const ok = await confirmAction({
+      title: t("issue.deleteConfirmTitle", { id: existing.identifier }),
+      description: t("issue.deleteConfirmDesc"),
+      confirmLabel: t("issueComposer.delete"),
+      cancelLabel: t("common.cancel"),
+      destructive: true,
+    });
+    if (ok) {
+      notifyHaptic("warning");
+      deleteIssueCommand(existing.id);
+    }
+  };
+
+  return (
+    <View class="gap-5">
+      {/* Section 1: Title & Description grouped writing surface */}
+      <IOSGroupedSection elevated>
+        <View class="px-4 py-3">
+          <BaseInput
+            value={title()}
+            onChange={({ value }) => {
+              title.set(value);
+              if (value.trim()) error.set(null);
+            }}
+            onSubmit={() => descRef?.focus()}
+            autoFocus={!existing}
+            maxLength={120}
+            returnKeyType="next"
+            placeholder={t("issueComposer.titlePlaceholder")}
+            accessibilityLabel={t("issueComposer.titlePlaceholder")}
+            testID="issue-title-input"
+            class="min-h-[36px] w-full bg-transparent p-0 text-[18px] leading-[24px] font-semibold text-ios-label placeholder:text-ios-label-tertiary"
+          />
+          <If when={error() !== null}>
+            <Text class="pt-1.5 text-[13px] leading-[18px] text-destructive">
+              {error()}
+            </Text>
+          </If>
+        </View>
+
+        <IOSInsetSeparator insetLeft={16} />
+
+        <View class="px-4 py-3">
+          <BaseInput
+            ref={(r) => {
+              descRef = r;
+            }}
+            value={description()}
+            onChange={({ value }) => description.set(value)}
+            multiline
+            placeholder={t("issueComposer.descPlaceholder")}
+            accessibilityLabel={t("issueComposer.descPlaceholder")}
+            testID="issue-desc-input"
+            class="min-h-[88px] w-full bg-transparent p-0 text-[16px] leading-[22px] text-ios-label placeholder:text-ios-label-tertiary"
+          />
+        </View>
+      </IOSGroupedSection>
+
+      {/* Section 2: Inset Grouped Properties (Project, Status, Priority, Cycle) */}
+      <IOSGroupedSection elevated>
+        <IOSGroupedRow
+          label={t("issue.propProject")}
+          value={selectedProject()?.name ?? t("ios.selectProject")}
+          leading={
+            selectedProject() ? (
+              <ProjectDot
+                colorHex={selectedProject()!.colorHex}
+                colorIndex={selectedProject()!.colorIndex}
+                size="sm"
+              />
+            ) : undefined
+          }
+          chevron
+          separator
+          onPress={() => projectPickerOpen.set(true)}
+        />
+
+        <IOSGroupedRow
+          label={t("issue.propStatus")}
+          value={statusLabel(status())}
+          leading={<StatusGlyph status={status()} size="sm" />}
+          chevron
+          separator
+          onPress={() => {
+            void pickStatus();
+          }}
+        />
+
+        <IOSGroupedRow
+          label={t("issue.propPriority")}
+          value={priorityLabel(priority())}
+          leading={
+            <PriorityBars
+              priority={priority()}
+              label={priorityLabel(priority())}
+            />
+          }
+          chevron
+          separator
+          onPress={() => {
+            void pickPriority();
+          }}
+        />
+
+        <IOSGroupedRow
+          label={t("issue.propCycle")}
+          value={selectedCycle()?.name ?? t("work.scopeBacklog")}
+          leading={<Icon name="repeat-2" size="sm" tone="muted" />}
+          chevron
+          onPress={() => cyclePickerOpen.set(true)}
+        />
+      </IOSGroupedSection>
+
+      {/* Destructive Delete Row when editing */}
+      <If when={existing !== undefined}>
+        <IOSGroupedSection elevated>
+          <IOSGroupedRow
+            label={t("issueComposer.delete")}
+            labelTone="destructive"
+            leading={<Icon name="trash" size="sm" tone="destructive" />}
+            onPress={() => {
+              void handleDelete();
+            }}
+          />
+        </IOSGroupedSection>
+      </If>
+
+      {/* Pickers */}
+      <IOSPickerSheet
+        open={projectPickerOpen()}
+        onOpenChange={projectPickerOpen.set}
+        title={t("ios.selectProject")}
+        cancelLabel={t("common.cancel")}
+        value={projectId()}
+        options={projects().map((p) => ({
+          value: p.id,
+          title: p.name,
+          subtitle: p.code,
+          leading: (
+            <ProjectDot
+              colorHex={p.colorHex}
+              colorIndex={p.colorIndex}
+              size="sm"
+            />
+          ),
+        }))}
+        onSelect={(val) => projectId.set(val)}
+      />
+
+      <IOSPickerSheet
+        open={cyclePickerOpen()}
+        onOpenChange={cyclePickerOpen.set}
+        title={t("ios.selectCycle")}
+        cancelLabel={t("common.cancel")}
+        value={cycleId()}
+        options={[
+          { value: "__backlog__", title: t("work.scopeBacklog") },
+          ...cycles().map((c) => ({
+            value: c.id,
+            title: c.name,
+            subtitle: `${c.startDate} – ${c.endDate}`,
+          })),
+        ]}
+        onSelect={(val) => cycleId.set(val)}
+      />
+    </View>
+  );
+}
+
+/** Native iOS pageSheet / formSheet for creating or editing an Issue. */
+export function IOSIssueComposerSheet() {
+  const open = () => issueComposer().open;
+  const existing = () =>
+    issueComposer().editingId ? issueById(issueComposer().editingId) : undefined;
+
+  const actionsRef = signal<{
+    submit: () => void;
+    isDirty: () => boolean;
+    isSubmitting: () => boolean;
+  } | null>(null);
+
+  return (
+    <IOSModalSheet
+      open={open()}
+      onOpenChange={(next) => {
+        if (!next) actionsRef.set(null);
+        setIssueComposerOpen(next);
+      }}
+      title={
+        existing()
+          ? t("issueComposer.editTitle", { id: existing()!.identifier })
+          : t("issueComposer.newTitle")
+      }
+      cancelLabel={t("common.cancel")}
+      primaryLabel={existing() ? t("ios.save") : t("ios.create")}
+      primaryDisabled={actionsRef()?.isSubmitting() ?? false}
+      primaryTestID="issue-submit-btn"
+      onPrimary={() => actionsRef()?.submit()}
+      isDirty={open() ? (actionsRef()?.isDirty() ?? false) : false}
+      discardTitle={t("ios.discardTitle")}
+      discardLabel={t("ios.discardBtn")}
+      keepEditingLabel={t("ios.keepEditing")}
+      detents={["large"]}
+      testID="issue-composer-dialog"
+    >
+      <If when={open()}>
+        <IOSIssueComposerContent onBindActions={(actions) => actionsRef.set(actions)} />
+      </If>
+    </IOSModalSheet>
+  );
+}

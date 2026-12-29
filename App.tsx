@@ -20,6 +20,7 @@ import {
 import trayIcon from "./assets/tray-icon.svg";
 import { AppearanceModal } from "./src/components/AppearanceModal";
 import { DailyRail, MobileDailySheet } from "./src/components/DailyRail";
+import { IOSAppShell } from "./src/components/ios/IOSAppShell";
 import { IssueComposerModal } from "./src/components/IssueComposerModal";
 import { LogComposerModal } from "./src/components/LogComposerModal";
 import { PreviewExportModal } from "./src/components/PreviewExportModal";
@@ -54,6 +55,7 @@ import {
   isCloudSyncConfigured,
   isCommandPaletteOpen,
   isDailyReminderEnabled,
+  isIsolatedTestEnv,
   isRailOpen,
   isSidebarOpen,
   issues,
@@ -93,6 +95,7 @@ import {
 } from "./src/store";
 import {
   CommandPalette,
+  isIOS,
   isMobileUI,
   MobileBottomTabs,
   motionDuration,
@@ -500,7 +503,7 @@ export function DayfoldApp() {
   effect(() => {
     const enabled = isDailyReminderEnabled();
     wakeCount();
-    if (!enabled || process.env.DAYFOLD_EPHEMERAL_TEST) return;
+    if (!enabled || isIsolatedTestEnv()) return;
 
     const triggerCheck = () => {
       void runDailyHoursReminderCheck(new Date(), {
@@ -515,12 +518,15 @@ export function DayfoldApp() {
       });
     };
 
-    // Request OS notification permission proactively once when reminder is enabled.
-    void Notifications.permission()
-      .then((perm) => {
-        if (perm === "default") return Notifications.requestPermission();
-      })
-      .catch(() => {});
+    // On iOS, do not prompt OS notification permission on first launch; wait until
+    // the user explicitly enables or requests notifications in Settings.
+    if (!isIOS()) {
+      void Notifications.permission()
+        .then((perm) => {
+          if (perm === "default") return Notifications.requestPermission();
+        })
+        .catch(() => {});
+    }
 
     // Check immediately (handles launching or waking after 18:00)
     triggerCheck();
@@ -564,7 +570,7 @@ export function DayfoldApp() {
     };
     try {
       const initial = UrlScheme.url();
-      if (initial) handleDeepLink(initial);
+      if (initial) queueMicrotask(() => handleDeepLink(initial));
       stopUrl = UrlScheme.on("open", ({ url }) => handleDeepLink(url));
     } catch {
       // Ignore on runtimes without URL scheme support.
@@ -579,7 +585,7 @@ export function DayfoldApp() {
     const cfg = currentCloudSyncConfig();
     wakeCount();
     if (
-      process.env.DAYFOLD_EPHEMERAL_TEST ||
+      isIsolatedTestEnv() ||
       !cfg.autoSync ||
       !isCloudSyncConfigured(cfg)
     ) {
@@ -731,6 +737,10 @@ export function DayfoldApp() {
 
   const showDesktopRail = () =>
     !isMobileUI() && isRailOpen() && currentPage() !== "month";
+
+  if (isIOS()) {
+    return <IOSAppShell />;
+  }
 
   return (
     <View class="flex-1 bg-background">

@@ -136,6 +136,8 @@ export interface MobileNavTabItem {
   key: string;
   label: string;
   icon: IconName;
+  symbol?: string;
+  selectedSymbol?: string;
   badgeCount?: number;
 }
 
@@ -202,17 +204,25 @@ export function MobileBottomTabs(props: {
       }
     >
       <BaseMobileTabBar
+        testID="ios-tabbar"
+        class="min-h-1"
         selectedIndex={activeIndex()}
         items={props.items.map((item) => ({
           title: item.label,
-          icon: <MobileTabIcon svg={LUCIDE_SVGS[item.icon]} />,
+          icon: item.symbol ? (
+            <MobileTabIcon symbol={item.symbol} />
+          ) : (
+            <MobileTabIcon svg={LUCIDE_SVGS[item.icon]} />
+          ),
+          selectedIcon: item.selectedSymbol ? (
+            <MobileTabIcon symbol={item.selectedSymbol} />
+          ) : undefined,
           badge: item.badgeCount && item.badgeCount > 0 ? String(item.badgeCount) : null,
         }))}
         onChange={({ index }) => {
           const hit = props.items[index];
           if (hit) props.onSelect(hit.key);
         }}
-        class="bg-rail"
       />
     </If>
   );

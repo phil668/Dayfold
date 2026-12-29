@@ -1,7 +1,11 @@
 import { expect, open, test } from "nsh/test";
 
 test("desktop workbench defaults to English Work, fills full viewport height, filters issues, and toggles board view", async () => {
-  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
   await app.waitFor("Dayfold");
   await app.waitFor("Work");
   await app.waitFor("修复支付后订单状态不刷新");
@@ -37,7 +41,11 @@ test("desktop workbench defaults to English Work, fills full viewport height, fi
 });
 
 test("creates an issue with Linear composer (auto-focused title) and logs >4h progress with auto-split", async () => {
-  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
   await app.waitFor("Work");
 
   // Open New Issue composer — title input should be auto-focused immediately
@@ -79,7 +87,11 @@ test("creates an issue with Linear composer (auto-focused title) and logs >4h pr
 });
 
 test("imports PM .xlsm template, maps resources, resolves review item, and exports lossless .xlsm", async () => {
-  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
   await app.waitFor("Dayfold");
 
   // Navigate to Monthly Timesheet
@@ -125,11 +137,15 @@ test("imports PM .xlsm template, maps resources, resolves review item, and expor
   await app.waitFor("Losslessly wrote 44 rows · 165.5 h");
 });
 
-test("mobile layout renders daily hours brief, bottom sheet, bottom tabs, and omits redundant sheet footer", async () => {
-  const app = await open("./App.tsx", { width: 390, height: 844 });
+test("compact desktop window adapts to responsive mobile layout with daily brief and bottom tabs", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 390,
+    height: 844,
+  });
   await app.waitFor("Today's hours");
 
-  // Open mobile Settings sheet — should NOT render a redundant bottom "Done" footer button
+  // Open compact Settings sheet — should NOT render a redundant bottom "Done" footer button
   await app.press("id:topbar-open-prefs");
   await app.waitFor("Appearance & language");
   await app.waitFor("id:cloud-sync-status-row");
@@ -300,7 +316,11 @@ test("list view task rows support drag-and-drop across status groups", async () 
 });
 
 test("project modal auto-focuses name input and uses visual color picker without system, icon, budget, or name placeholder", async () => {
-  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
   await app.waitFor("Work");
 
   // Open New Project dialog from sidebar "+" button — name input should auto-focus immediately
@@ -327,7 +347,11 @@ test("project modal auto-focuses name input and uses visual color picker without
 });
 
 test("monthly timesheet calendar displays weekdays, China holidays/makeup workdays, benchmark, and day filtering", async () => {
-  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
   await app.waitFor("Work");
 
   await app.press("id:nav-month");
@@ -387,7 +411,11 @@ test("monthly timesheet calendar displays weekdays, China holidays/makeup workda
 });
 
 test("new cycle modal uses DatePicker for start and end dates and auto-focuses name", async () => {
-  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
   await app.waitFor("Work");
 
   await app.press("id:nav-cycles");
@@ -414,7 +442,11 @@ test("new cycle modal uses DatePicker for start and end dates and auto-focuses n
 });
 
 test("log composer breadcrumb switches work items including standalone Leave (请假)", async () => {
-  const app = await open("./App.tsx", { width: 1320, height: 860 });
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
   await app.waitFor("Work");
 
   // Open Log Progress from the daily rail

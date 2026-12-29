@@ -1,0 +1,37 @@
+/**
+ * Centralized Apple SF Symbol names for iOS native TabBar, Navigation Bar items,
+ * and UIKit menus. Falls back to Lucide SVGs on non-iOS platforms.
+ */
+export const IOS_SYMBOLS = {
+  tabWork: "checklist",
+  tabProjects: "square.stack.3d.up",
+  tabProjectsSelected: "square.stack.3d.up.fill",
+  tabCycles: "arrow.triangle.2.circlepath",
+  tabMonth: "calendar",
+
+  add: "plus",
+  more: "ellipsis.circle",
+  search: "magnifyingglass",
+  edit: "pencil",
+  trash: "trash",
+  export: "square.and.arrow.up",
+  filter: "line.3.horizontal.decrease.circle",
+  filterActive: "line.3.horizontal.decrease.circle.fill",
+  settings: "gearshape",
+  clock: "clock",
+  clockPlus: "clock.badge.plus",
+  calendar: "calendar",
+  calendarPlus: "calendar.badge.plus",
+  spreadsheet: "tablecells",
+  cloud: "icloud",
+  sync: "arrow.clockwise",
+  bell: "bell",
+  checkmark: "checkmark",
+  circle: "circle",
+  circleDot: "circle.inset.filled",
+  circleCheck: "checkmark.circle.fill",
+  pin: "pin",
+  unpin: "pin.slash",
+  chevronUp: "arrow.up",
+  chevronDown: "arrow.down",
+} as const;
