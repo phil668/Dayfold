@@ -524,3 +524,81 @@ test("settings modal uses built-in Supabase cloud sync without manual provider s
   expect(app.shows("id:cloud-sync-endpoint-input")).toBe(false);
   expect(app.shows("id:cloud-sync-apikey-input")).toBe(false);
 });
+
+test("resizable panels allow freely dragging dividers to resize sidebar and daily rail within bounds and preserve sizes across toggles", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
+  await app.waitFor("Work");
+  await app.waitFor("id:desktop-sidebar");
+  await app.waitFor("id:desktop-daily-rail");
+
+  // Two resize handles exist between the three visible desktop panels
+  expect(app.count("label:Resize panels")).toBe(2);
+
+  const sidebar0 = app.layout("id:desktop-sidebar")!;
+  const main0 = app.layout("id:main-resizable-panel")!;
+  const rail0 = app.layout("id:desktop-daily-rail")!;
+  expect(Math.round(sidebar0.width)).toBe(224);
+  expect(Math.round(rail0.width)).toBe(320);
+  // 2 visible 1pt divider handles sit between the 3 panels (224 + 1 + 774 + 1 + 320 = 1320)
+  expect(Math.round(sidebar0.width + main0.width + rail0.width)).toBe(1318);
+  expect(Math.round(rail0.x + rail0.width)).toBe(1320);
+
+  // 1. Drag left divider right by +60pt -> sidebar widens, center shrinks, rail stays at 320pt
+  await app.drag("label:Resize panels >> nth=0", { x: 60, y: 0 });
+  const sidebarAfterGrow = app.layout("id:desktop-sidebar")!;
+  const railAfterLeftDrag = app.layout("id:desktop-daily-rail")!;
+  expect(Math.abs(sidebarAfterGrow.width - 284)).toBeLessThanOrEqual(2);
+  expect(Math.abs(railAfterLeftDrag.width - 320)).toBeLessThanOrEqual(2);
+
+  // 2. Clamp sidebar to maxSize (360pt) and minSize (180pt)
+  await app.drag("label:Resize panels >> nth=0", { x: 240, y: 0 });
+  expect(Math.abs(app.layout("id:desktop-sidebar")!.width - 360)).toBeLessThanOrEqual(2);
+
+  await app.drag("label:Resize panels >> nth=0", { x: -300, y: 0 });
+  expect(Math.abs(app.layout("id:desktop-sidebar")!.width - 180)).toBeLessThanOrEqual(2);
+
+  // Set sidebar to a custom width (~250pt) to verify preservation across collapse/expand
+  await app.drag("label:Resize panels >> nth=0", { x: 70, y: 0 });
+  const sidebarCustom = app.layout("id:desktop-sidebar")!.width;
+  expect(Math.abs(sidebarCustom - 250)).toBeLessThanOrEqual(2);
+
+  // 3. Drag right divider left by -80pt -> daily rail widens to ~400pt, sidebar keeps its custom width
+  await app.drag("label:Resize panels >> nth=1", { x: -80, y: 0 });
+  const railCustom = app.layout("id:desktop-daily-rail")!.width;
+  expect(Math.abs(railCustom - 400)).toBeLessThanOrEqual(2);
+  expect(Math.abs(app.layout("id:desktop-sidebar")!.width - sidebarCustom)).toBeLessThanOrEqual(2);
+
+  // 4. Clamp daily rail to maxSize (480pt) and minSize (260pt), then back to ~380pt
+  await app.drag("label:Resize panels >> nth=1", { x: -200, y: 0 });
+  expect(Math.abs(app.layout("id:desktop-daily-rail")!.width - 480)).toBeLessThanOrEqual(2);
+
+  await app.drag("label:Resize panels >> nth=1", { x: 320, y: 0 });
+  expect(Math.abs(app.layout("id:desktop-daily-rail")!.width - 260)).toBeLessThanOrEqual(2);
+
+  await app.drag("label:Resize panels >> nth=1", { x: -120, y: 0 });
+  const railKept = app.layout("id:desktop-daily-rail")!.width;
+  expect(Math.abs(railKept - 380)).toBeLessThanOrEqual(2);
+
+  // 5. Collapse and re-expand sidebar: handle count drops to 1, then restores at custom width
+  await app.press("label:Collapse sidebar");
+  await app.waitUntil(() => app.count("label:Resize panels") === 1);
+  expect(app.layout("id:main-resizable-panel")!.width).toBeGreaterThan(900);
+
+  await app.press("label:Expand sidebar");
+  await app.waitUntil(() => app.count("label:Resize panels") === 2);
+  expect(Math.abs(app.layout("id:desktop-sidebar")!.width - sidebarCustom)).toBeLessThanOrEqual(2);
+
+  // 6. Navigate to Monthly Timesheet (auto-hides daily rail) and back to Work (restores rail width)
+  await app.press("id:nav-month");
+  await app.waitFor("December 2026");
+  expect(app.count("label:Resize panels")).toBe(1);
+
+  await app.press("id:nav-work");
+  await app.waitFor("Work");
+  expect(app.count("label:Resize panels")).toBe(2);
+  expect(Math.abs(app.layout("id:desktop-daily-rail")!.width - railKept)).toBeLessThanOrEqual(2);
+});

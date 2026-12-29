@@ -244,7 +244,7 @@ export function DailyRail() {
   const isToday = () => currentDate() === todayDate();
 
   return (
-    <View class="w-80 border-l border-border-line bg-rail">
+    <View testID="desktop-daily-rail" class="flex-1 min-w-0 bg-rail">
       <View
         desktop={{ windowDrag: true }}
         class="min-h-14 flex-row items-center justify-between border-b border-border-line pl-6 pr-3"

@@ -56,6 +56,7 @@ const MESSAGES = {
     "nav.expandRail": "展开工时栏",
     "nav.back": "返回",
     "nav.settings": "设置",
+    "layout.resizePanelsAria": "调整面板宽度",
 
     // Appearance & Language Preferences
     "prefs.title": "外观与语言",
@@ -537,6 +538,7 @@ const MESSAGES = {
     "nav.expandRail": "展開工時欄",
     "nav.back": "返回",
     "nav.settings": "設定",
+    "layout.resizePanelsAria": "調整面板寬度",
 
     "prefs.title": "外觀與語言",
     "prefs.subtitle": "自訂 Dayfold 的主題外觀與介面顯示語言，變更即時生效並儲存於本機資料庫",
@@ -1005,6 +1007,7 @@ const MESSAGES = {
     "nav.expandRail": "Expand hours rail",
     "nav.back": "Back",
     "nav.settings": "Settings",
+    "layout.resizePanelsAria": "Resize panels",
 
     "prefs.title": "Appearance & language",
     "prefs.subtitle": "Choose Dayfold's theme and interface language. Changes apply immediately and persist locally.",

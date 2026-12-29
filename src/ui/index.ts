@@ -13,6 +13,7 @@ export * from "./Kanban";
 export * from "./Menu";
 export * from "./motion";
 export * from "./platform";
+export * from "./Resizable";
 export * from "./Select";
 export * from "./Surface";
 export * from "./Tabs";

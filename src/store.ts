@@ -67,6 +67,20 @@ const STORAGE_KEY_GLOBAL_SHORTCUT = "dayfold.globalShortcut";
 const STORAGE_KEY_DAILY_REMINDER = "dayfold.dailyReminderEnabled";
 const STORAGE_KEY_LAST_REMINDED = "dayfold.lastRemindedDate";
 const STORAGE_KEY_CLOUD_SYNC = "dayfold.cloudSyncConfig";
+const STORAGE_KEY_PANEL_SIZES = "dayfold.panelSizes";
+
+export const SIDEBAR_DEFAULT_WIDTH = 224;
+export const SIDEBAR_MIN_WIDTH = 180;
+export const SIDEBAR_MAX_WIDTH = 360;
+export const MAIN_MIN_WIDTH = 320;
+export const RAIL_DEFAULT_WIDTH = 320;
+export const RAIL_MIN_WIDTH = 260;
+export const RAIL_MAX_WIDTH = 480;
+
+function clampPanelWidth(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
 
 export function isLeaveWorkLog(log: { issueId: string; workType: string }): boolean {
   return log.issueId === LEAVE_WORK_ITEM_ID || log.workType.includes("休假");
@@ -202,6 +216,8 @@ const boardMode = signal<boolean>(true);
 const collapsedGroups = signal<Record<string, boolean>>({});
 const sidebarOpen = signal<boolean>(true);
 const railOpen = signal<boolean>(true);
+const sidebarWidth = signal<number>(SIDEBAR_DEFAULT_WIDTH);
+const railWidth = signal<number>(RAIL_DEFAULT_WIDTH);
 const activeDate = signal<string>(today);
 const activeMonth = signal<string>(today.slice(0, 7));
 const selectedMonthDay = signal<string | null>(null);
@@ -258,8 +274,9 @@ if (!process.env.DAYFOLD_EPHEMERAL_TEST) {
     Storage.getItem(STORAGE_KEY_DAILY_REMINDER),
     Storage.getItem(STORAGE_KEY_LAST_REMINDED),
     Storage.getItem(STORAGE_KEY_CLOUD_SYNC),
+    Storage.getItem(STORAGE_KEY_PANEL_SIZES),
   ])
-    .then(([sc, rem, lastDate, rawSync]) => {
+    .then(([sc, rem, lastDate, rawSync, rawPanelSizes]) => {
       batch(() => {
         if (
           sc === "mod+shift+l" ||
@@ -281,6 +298,34 @@ if (!process.env.DAYFOLD_EPHEMERAL_TEST) {
             });
           } catch {
             // Keep built-in Supabase config.
+          }
+        }
+        if (rawPanelSizes) {
+          try {
+            const parsed = JSON.parse(rawPanelSizes) as {
+              sidebarWidth?: unknown;
+              railWidth?: unknown;
+            };
+            if (typeof parsed.sidebarWidth === "number") {
+              sidebarWidth.set(
+                clampPanelWidth(
+                  parsed.sidebarWidth,
+                  SIDEBAR_MIN_WIDTH,
+                  SIDEBAR_MAX_WIDTH,
+                ),
+              );
+            }
+            if (typeof parsed.railWidth === "number") {
+              railWidth.set(
+                clampPanelWidth(
+                  parsed.railWidth,
+                  RAIL_MIN_WIDTH,
+                  RAIL_MAX_WIDTH,
+                ),
+              );
+            }
+          } catch {
+            // Keep default panel widths.
           }
         }
       });
@@ -419,6 +464,32 @@ export const currentPriorityFilter = () => priorityFilter();
 export const isBoardMode = () => boardMode();
 export const isGroupCollapsed = (status: string) => Boolean(collapsedGroups()[status]);
 export const isSidebarOpen = () => sidebarOpen();
+export const currentSidebarWidth = () => sidebarWidth();
+export const currentRailWidth = () => railWidth();
+
+function persistPanelSizes() {
+  writeStoredString(
+    STORAGE_KEY_PANEL_SIZES,
+    JSON.stringify({
+      sidebarWidth: sidebarWidth(),
+      railWidth: railWidth(),
+    }),
+  );
+}
+
+export function setSidebarWidth(next: number) {
+  const clamped = clampPanelWidth(next, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+  if (clamped === sidebarWidth()) return;
+  sidebarWidth.set(clamped);
+  persistPanelSizes();
+}
+
+export function setRailWidth(next: number) {
+  const clamped = clampPanelWidth(next, RAIL_MIN_WIDTH, RAIL_MAX_WIDTH);
+  if (clamped === railWidth()) return;
+  railWidth.set(clamped);
+  persistPanelSizes();
+}
 export const isTemplateNoticeDismissed = () => templateNoticeDismissed();
 export function dismissTemplateNotice() {
   templateNoticeDismissed.set(true);

@@ -46,6 +46,8 @@ import {
   currentNavSection,
   currentPage,
   currentPageMotion,
+  currentRailWidth,
+  currentSidebarWidth,
   formatHours,
   formatHoursNumber,
   isBoardMode,
@@ -56,6 +58,7 @@ import {
   isSidebarOpen,
   issues,
   logsOnDate,
+  MAIN_MIN_WIDTH,
   monthPreview,
   navigateTo,
   openAppearanceModal,
@@ -71,10 +74,16 @@ import {
   pickAndImportTemplate,
   projectById,
   projects,
+  RAIL_MAX_WIDTH,
+  RAIL_MIN_WIDTH,
   runDailyHoursReminderCheck,
   setAppearanceCommand,
   setCommandPaletteOpen,
   setLanguageCommand,
+  setRailWidth,
+  setSidebarWidth,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
   syncCloudNowCommand,
   t,
   todayDate,
@@ -87,6 +96,8 @@ import {
   isMobileUI,
   MobileBottomTabs,
   motionDuration,
+  ResizablePanel,
+  ResizablePanelGroup,
   ToastViewport,
   type CommandItem,
 } from "./src/ui";
@@ -723,44 +734,81 @@ export function DayfoldApp() {
 
   return (
     <View class="flex-1 bg-background">
-      <View class={`flex-1 min-h-0 ${isMobileUI() ? "" : "flex-row"}`}>
-        {/* Left Navigation Sidebar (Desktop) */}
-        <If when={!isMobileUI() && isSidebarOpen()}>
-          <Sidebar />
-        </If>
+      <If
+        when={!isMobileUI()}
+        else={
+          <View class="flex-1 min-h-0">
+            {/* Single-column Workbench (Mobile / Compact Window) */}
+            <View class="flex-1 min-w-0 min-h-0 bg-background">
+              <TopBar />
+              <MainWorkspaceContent />
+            </View>
 
-        {/* Center Main Workbench */}
-        <View class="flex-1 min-w-0 min-h-0 bg-background">
-          <TopBar />
-          <MainWorkspaceContent />
-        </View>
+            {/* Bottom Navigation Tabs (Mobile / Compact Window) */}
+            <MobileBottomTabs
+              activeKey={currentNavSection()}
+              onSelect={(key) =>
+                navigateTo(key as "work" | "projects" | "cycles" | "month")
+              }
+              items={[
+                { key: "work", label: t("nav.workMobile"), icon: "list-todo" },
+                { key: "projects", label: t("nav.projects"), icon: "layers" },
+                { key: "cycles", label: t("nav.cycles"), icon: "repeat-2" },
+                {
+                  key: "month",
+                  label: t("nav.month"),
+                  icon: "calendar-clock",
+                  badgeCount: monthPreview().blockingLogCount,
+                },
+              ]}
+            />
+          </View>
+        }
+      >
+        {/* Resizable Three-Pane Workbench (Desktop) */}
+        <ResizablePanelGroup
+          axis="horizontal"
+          testID="workbench-resizable-group"
+          handleAccessibilityLabel={t("layout.resizePanelsAria")}
+          class="flex-1 min-h-0"
+        >
+          {/* Left Navigation Sidebar */}
+          <ResizablePanel
+            testID="sidebar-resizable-panel"
+            size={currentSidebarWidth()}
+            minSize={SIDEBAR_MIN_WIDTH}
+            maxSize={SIDEBAR_MAX_WIDTH}
+            visible={isSidebarOpen()}
+            onResize={({ size }) => setSidebarWidth(size)}
+          >
+            <Sidebar />
+          </ResizablePanel>
 
-        {/* Right Today's Actual Hours Rail (Desktop) */}
-        <If when={showDesktopRail()}>
-          <DailyRail />
-        </If>
+          {/* Center Main Workbench */}
+          <ResizablePanel
+            testID="main-resizable-panel"
+            minSize={MAIN_MIN_WIDTH}
+            class="bg-background"
+          >
+            <View class="flex-1 min-w-0 min-h-0 bg-background">
+              <TopBar />
+              <MainWorkspaceContent />
+            </View>
+          </ResizablePanel>
 
-        {/* Bottom Navigation Tabs (Mobile / Compact Window) */}
-        <If when={isMobileUI()}>
-          <MobileBottomTabs
-            activeKey={currentNavSection()}
-            onSelect={(key) =>
-              navigateTo(key as "work" | "projects" | "cycles" | "month")
-            }
-            items={[
-              { key: "work", label: t("nav.workMobile"), icon: "list-todo" },
-              { key: "projects", label: t("nav.projects"), icon: "layers" },
-              { key: "cycles", label: t("nav.cycles"), icon: "repeat-2" },
-              {
-                key: "month",
-                label: t("nav.month"),
-                icon: "calendar-clock",
-                badgeCount: monthPreview().blockingLogCount,
-              },
-            ]}
-          />
-        </If>
-      </View>
+          {/* Right Today's Actual Hours Rail */}
+          <ResizablePanel
+            testID="rail-resizable-panel"
+            size={currentRailWidth()}
+            minSize={RAIL_MIN_WIDTH}
+            maxSize={RAIL_MAX_WIDTH}
+            visible={showDesktopRail()}
+            onResize={({ size }) => setRailWidth(size)}
+          >
+            <DailyRail />
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </If>
 
       {/* Modals, Composers & Notifications */}
       <AppearanceModal />

@@ -6,10 +6,10 @@ Dayfold 是一款面向个人开发者的本地优先（Local-first）任务与�
 
 - **Desktop（macOS 主平台与桌面 Web）**
   - 自绘隐藏式系统标题栏（`titleBar: { style: "hidden", height: 48, controlsOffset: { x: 17, y: 17 } }`），左侧预留原生红黄绿交通灯按钮区域，顶部空白区域支持拖拽窗口（`windowDrag: true`），交互控件显式标记 `windowDrag: false`。
-  - 原创三栏工作台：
-    - **左栏（导航侧栏 `w-56`）**：顶部精简隐藏式标题栏（仅保留展开/收起按钮）、品牌标识、`⌘K` 搜索入口、四大导航目的地（Home / 项目 / 迭代 / 工时表及待核对计数）、项目列表、当前迭代进度卡片、底部本地 SQLite/模板状态、外观与语言设置（`⌘,`）与快捷键入口。
-    - **中栏（主工作区 `flex-1`）**：当前视图标题栏（新建任务 `C`、筛选、列表/看板切换、工时表导入模板与预览导出）、按状态分组的任务列表/三列看板、项目/迭代集合或任务详情页。
-    - **右栏（今日工时栏 `w-80`，工时表视图自动收起）**：按日期切换当日累计工时（`X / 8 h`）、32 段按项目配色的工时刻度条、主操作「记录进展 `L`」、按时间线排列的当日工作记录与底部「核对工时表」快捷跳转。
+  - 原创可自由调整宽度的三栏工作台（`ResizablePanelGroup` + `ResizablePanel`，拖动分割线实时无延迟调整并持久化至本地存储）：
+    - **左栏（导航侧栏，默认 `224pt`，范围 `180–360pt`）**：顶部精简隐藏式标题栏（仅保留展开/收起按钮）、品牌标识、`⌘K` 搜索入口、四大导航目的地（Home / 项目 / 迭代 / 工时表及待核对计数）、项目列表、当前迭代进度卡片、底部本地 SQLite/模板状态、外观与语言设置（`⌘,`）与快捷键入口。
+    - **中栏（主工作区 `flex-1`，最小 `320pt`）**：当前视图标题栏（新建任务 `C`、筛选、列表/看板切换、工时表导入模板与预览导出）、按状态分组的任务列表/三列看板、项目/迭代集合或任务详情页。
+    - **右栏（今日工时栏，默认 `320pt`，范围 `260–480pt`，工时表视图自动收起）**：按日期切换当日累计工时（`X / 8 h`）、32 段按项目配色的工时刻度条、主操作「记录进展 `L`」、按时间线排列的当日工作记录与底部「核对工时表」快捷跳转。
   - 完整多语言与主题偏好支持（`src/i18n.ts` + `AppearanceModal`）：外观支持「跟随系统 / 浅色 / 深色」（`setColorScheme`），界面语言默认英文（`en`，主工作台标签为 `Home`），通过标准 `Select` 下拉在「跟随系统 / English / 简体中文 / 繁體中文」间实时切换（`setLocale`），两项偏好持久化于本地 SQLite `settings` 表，同时保持写入公司 `.xlsm` 单元格的模板数据值原样不变。
   - 完整应用图标（`assets/icon.svg` + `assets/icon.png`，`nsh.json` `"icon"`）：基于侧栏 `dayfold-mark` 折叠图形制作 1024×1024 全铺不透明 sRGB 图标，符合 Apple macOS / iOS 自动超椭圆裁切与安全留白规范。
   - 完整 macOS 应用菜单栏（`Menu.setApplicationMenu`）：Dayfold（关于、外观与语言设置 `⌘,`、工时模板与本地存储 `⇧⌘,`、隐藏/退出）、文件、编辑、视图（工作台、项目、迭代、工时表、切换侧栏/工时栏、切换列表/看板、级联「外观」子菜单、级联「语言」子菜单）、窗口、帮助（键盘快捷键），随当前语言与外观状态实时同步，并监听 `Application.on("reopen")` 恢复焦点。
@@ -43,6 +43,7 @@ Dayfold 是一款面向个人开发者的本地优先（Local-first）任务与�
 - `DropdownMenu` / `DropdownItem` / `DropdownSubmenu`：封装 `nsh/base` `Menu`、`MenuItem` 与 `Submenu`，桌面端级联展开、移动端底部面板内平滑推入。
 - `CommandPalette`：封装 `nsh/base` `Dialog` + `Command`，响应 `⌘K` 全局搜索任务、切换视图、切换外观/语言与快捷命令。
 - `ToastViewport`：封装 `Overlay` + `nsh/base` `ToastStack` + `Toast`，以 `pointerEvents: "box-none"` 悬浮覆盖于窗口底部居中，不占主布局流且不引起任何面板位移。
+- `ResizablePanelGroup` / `ResizablePanel`：封装 `nsh/base` 同名组件，静止时仅绘制 1pt `border-line` 语义细线，悬停/聚焦/按住拖拽时平滑过渡至 `ring` / `primary` 高亮与居中微调手柄，原生逐帧拖动并支持无障碍调整。
 
 ## 4. 动效清单（Motion Inventory）
 
@@ -56,6 +57,6 @@ Dayfold 是一款面向个人开发者的本地优先（Local-first）任务与�
 | 4. 内容进入与离开 | 切换主页面（我的工作 / 项目 / 迭代 / 工时表）、推入任务详情与返回、新增工时记录与 Toast 通知 | 页面容器绑定 `createMotion`（平级切换淡入 `150ms`，进入详情右移 `8pt` 淡入 `210ms`，返回左移 `-8pt` 淡入 `210ms`）；`Toast` `startingClass` 上浮 `8pt` 淡入、`endingClass` 淡出 | `createMotion` 自动落至终点无位移，`Toast` 直接显隐 |
 | 5. 浮层打开与收起 | 外观与语言设置弹窗（`⌘,`）、新建任务编辑器、记录进展编辑器、预览导出弹窗、模板检查器、`⌘K` 命令面板、`Select` 及级联 `DropdownSubmenu` | 桌面 `Dialog` `animation="fade"`、移动 `Sheet` 底部滑入并支持 `closeOnSwipe`；`Select`、`DropdownMenu` 与 `DropdownSubmenu` 绑定 `popupStartingClass` / `popupEndingClass`（`opacity-0 scale-95 -translate-y-1`，`150ms`），关闭后焦点自动回到触发控件 | 缩放与位移归零，即时打开与关闭并保留焦点恢复 |
 | 6. 用户触发的布局变化 | 收起/展开左侧导航栏、收起/展开右侧今日工时栏、折叠任务状态分组、展开记录进展「更多选项」、拖拽释放后任务卡片跨列移动或同列重排 | 侧栏、分组切换与卡片落位重排前调用 `animateLayout()`（`LayoutAnimation.easeInEaseOut`，`base: 210ms`）；「更多选项」使用 `Collapsible` 原生 `reveal` 高度弹簧展开；工时 > 4h 时拆行提示平滑显现 | `reduceMotion()` 为真时跳过 `LayoutAnimation` 与 `Collapsible` 动画，布局直接到位 |
-| 7. 拖拽与手势释放 | 移动端底部表单面板（`Sheet`）下滑关闭手势；工作任务卡片/行跨状态列拖拽与同列排序 | 移动端 `Sheet` 使用原生 `closeOnSwipe` 1:1 跟随；任务卡片使用 NSH 原生 `dragValue` / `dragPreview` 1:1 跟随指针（桌面移动 ≥ 4pt 启动、触摸长按启动、Esc 取消，滚屏边缘自动滚动），原位卡片 `data-dragging:` 降至 40% 透明度与虚线边框，目标列与绝对定位插入线 `transition-colors duration-150` 提示落点（不引发列表抖动），落位后触发 `animateLayout()` 平滑归位 | 保持 1:1 指针拖拽与落点插入线，取消列高亮颜色过渡与落位 `LayoutAnimation`，立即到位 |
+| 7. 拖拽与手势释放 | 移动端底部表单面板（`Sheet`）下滑关闭手势；工作任务卡片/行跨状态列拖拽与同列排序；桌面端三栏工作台分割线自由拖拽调整宽度 | 移动端 `Sheet` 使用原生 `closeOnSwipe` 1:1 跟随；任务卡片使用 NSH 原生 `dragValue` / `dragPreview` 1:1 跟随指针（桌面移动 ≥ 4pt 启动、触摸长按启动、Esc 取消，滚屏边缘自动滚动），原位卡片 `data-dragging:` 降至 40% 透明度与虚线边框，目标列与绝对定位插入线 `transition-colors duration-150` 提示落点（不引发列表抖动），落位后触发 `animateLayout()` 平滑归位；三栏分割线使用原生 `ResizablePanelGroup` 1:1 逐帧拖动，分割线与居中手柄通过 `transition-colors` / `transition-all duration-150` 响应 `group-hover:` / `group-focus-visible:` / `group-active:` | 保持 1:1 指针拖拽与落点插入线，取消列高亮与分割线过渡动画及落位 `LayoutAnimation`，立即到位 |
 | 8. 加载与文件读写反馈 | 导入 `.xlsm` 模板校验、写入并校验导出 `.xlsm` 文件 | 提交按钮在异步文件处理期间进入 `disabled` 防重入态并切换文案，完成后通过 `ToastViewport` 与导出摘要面板反馈结果 | 静态文案状态切换，无旋转闪烁 |
 | 9. 持续性实时动画 | 无（工时与任务工具需保持安静克制，不引入呼吸灯或常驻 Shader） | 无常驻帧动画，平时零额外 GPU 重绘 | 无 |

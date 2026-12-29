@@ -231,7 +231,7 @@ export function Sidebar() {
   };
 
   return (
-    <View testID="desktop-sidebar" class="w-56 border-r border-sidebar-border bg-sidebar">
+    <View testID="desktop-sidebar" class="flex-1 min-w-0 bg-sidebar">
       {/* macOS hidden title bar top strip (collapse button only) */}
       <View
         desktop={{ windowDrag: true }}
