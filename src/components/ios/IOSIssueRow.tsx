@@ -5,6 +5,7 @@ import {
   currentDate,
   deleteIssueCommand,
   formatHours,
+  labelsForIssue,
   moveIssueCommand,
   nudgeIssueOrder,
   openEditIssueModal,
@@ -22,6 +23,7 @@ import {
   colorMotion,
   confirmAction,
   Icon,
+  LabelChip,
   ProjectDot,
   StatusGlyph,
 } from "../../ui";
@@ -178,6 +180,16 @@ export function IOSIssueRow(props: IOSIssueRowProps) {
                   </Text>
                 </View>
               </If>
+
+              <Each of={labelsForIssue(props.issue)} key={(l) => l.id}>
+                {(lbl) => (
+                  <LabelChip
+                    name={lbl().name}
+                    colorIndex={lbl().colorIndex}
+                    compact
+                  />
+                )}
+              </Each>
 
               {/* Under Accessibility Large Text, display hours inline here so Title stays wide */}
               <If when={isLargeTextScale() && displayMinutes() > 0}>

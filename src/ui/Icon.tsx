@@ -81,6 +81,23 @@ export function resolveProjectColor(
   return token(TONE_TOKEN[projectTone(colorIndex)]) as string;
 }
 
+const LABEL_COLOR_TOKENS: ReadonlyArray<keyof Tokens> = [
+  "project-1",
+  "project-2",
+  "project-3",
+  "project-4",
+  "project-5",
+  "project-6",
+  "project-7",
+  "project-8",
+];
+
+/** Resolves a label `colorIndex` (`0..=7`) to its semantic theme token (`6` -> red for `Bug`, `0` -> iris purple for `Feature`). */
+export function resolveLabelColor(colorIndex: number): string {
+  const idx = Math.abs(colorIndex) % LABEL_COLOR_TOKENS.length;
+  return token(LABEL_COLOR_TOKENS[idx]) as string;
+}
+
 /** Clean colored dot identifying a project across sidebar, lists, cards, and headers. */
 export function ProjectDot(props: {
   colorHex?: string | null;

@@ -154,6 +154,86 @@ pub struct IssueInput {
     pub label_ids: Option<Vec<String>>,
 }
 
+/// A single checklist item inside an Idea (Spark).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct IdeaChecklistItem {
+    /// Stable item UUID.
+    pub id: String,
+    /// Checklist item text.
+    pub text: String,
+    /// Completion state.
+    pub checked: bool,
+}
+
+/// An inline image attachment stored with an Idea (Spark).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct IdeaImageAttachment {
+    /// Stable attachment UUID.
+    pub id: String,
+    /// Original file name.
+    pub name: String,
+    /// MIME type (e.g. `"image/jpeg"`, `"image/png"`).
+    pub mime_type: String,
+    /// Compact `data:<mime>;base64,...` URI for immediate local rendering and cross-device sync.
+    pub data_url: String,
+}
+
+/// A quick work idea / spark capturing fleeting thoughts with optional title, body, checklist, and images.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct IdeaRecord {
+    /// Stable UUID primary key.
+    pub id: String,
+    /// Optional concise title (may be empty for quick single-note capture).
+    pub title: String,
+    /// Multi-line body content.
+    pub content: String,
+    /// Optional linked project UUID.
+    pub project_id: Option<String>,
+    /// Attached label UUIDs (reuses workspace `labels`).
+    pub label_ids: Vec<String>,
+    /// Embedded checklist items.
+    pub checklist: Vec<IdeaChecklistItem>,
+    /// Embedded image attachments.
+    pub images: Vec<IdeaImageAttachment>,
+    /// Lifecycle status: `"active"`, `"converted"`, or `"archived"`.
+    pub status: String,
+    /// Whether pinned to the top of the ideas stream.
+    pub is_pinned: bool,
+    /// Linked issue UUID when converted to a formal issue.
+    pub linked_issue_id: Option<String>,
+    /// Monotonic sync version.
+    pub sync_version: i32,
+    /// ISO-8601 creation timestamp.
+    pub created_at: String,
+    /// ISO-8601 last update timestamp.
+    pub updated_at: String,
+}
+
+/// Input payload for creating or updating an Idea (Spark).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct IdeaInput {
+    /// Existing idea UUID when editing; omit when creating.
+    pub id: Option<String>,
+    /// Optional concise title.
+    pub title: String,
+    /// Multi-line body content.
+    pub content: String,
+    /// Optional linked project UUID (`None` or empty string = none).
+    pub project_id: Option<String>,
+    /// Optional attached label UUIDs.
+    pub label_ids: Option<Vec<String>>,
+    /// Optional checklist items.
+    pub checklist: Option<Vec<IdeaChecklistItem>>,
+    /// Optional image attachments.
+    pub images: Option<Vec<IdeaImageAttachment>>,
+    /// Optional lifecycle status (`"active"`, `"converted"`, `"archived"`).
+    pub status: Option<String>,
+    /// Optional pin state.
+    pub is_pinned: Option<bool>,
+    /// Optional linked issue UUID.
+    pub linked_issue_id: Option<String>,
+}
+
 /// A single work progress and time entry (the single source of truth for daily & monthly timesheets).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
 pub struct WorkLogRecord {
@@ -427,6 +507,8 @@ pub struct WorkspaceSnapshot {
     pub issues: Vec<IssueRecord>,
     /// Active issue labels.
     pub labels: Vec<LabelRecord>,
+    /// Active work ideas / sparks ordered by pinned then recency.
+    pub ideas: Vec<IdeaRecord>,
     /// Active work logs ordered by date descending, then recency.
     pub logs: Vec<WorkLogRecord>,
     /// Currently active PM `.xlsm` template, if imported.
@@ -456,6 +538,8 @@ pub struct SyncMergeReport {
     pub applied_issues: i32,
     /// Number of remote label rows inserted or updated locally.
     pub applied_labels: i32,
+    /// Number of remote idea rows inserted or updated locally.
+    pub applied_ideas: i32,
     /// Number of remote work log rows inserted or updated locally.
     pub applied_logs: i32,
     /// Total rows applied across all synced entities.

@@ -1,4 +1,5 @@
 import {
+  cleanup,
   createMotion,
   effect,
   keymap,
@@ -20,6 +21,10 @@ import {
 import trayIcon from "./assets/tray-icon.svg";
 import { AppearanceModal } from "./src/components/AppearanceModal";
 import { DailyRail, MobileDailySheet } from "./src/components/DailyRail";
+import {
+  IdeaComposerModal,
+  IdeaImagePreviewModal,
+} from "./src/components/IdeaComposerModal";
 import { IOSAppShell } from "./src/components/ios/IOSAppShell";
 import { IssueComposerModal } from "./src/components/IssueComposerModal";
 import { LogComposerModal } from "./src/components/LogComposerModal";
@@ -33,10 +38,12 @@ import { Sidebar } from "./src/components/Sidebar";
 import { TemplateInspectorModal } from "./src/components/TemplateInspectorModal";
 import { TopBar } from "./src/components/TopBar";
 import { CollectionsView } from "./src/pages/CollectionsView";
+import { IdeasView } from "./src/pages/IdeasView";
 import { IssueDetailView } from "./src/pages/IssueDetailView";
 import { MonthTimesheetView } from "./src/pages/MonthTimesheetView";
 import { WorkView } from "./src/pages/WorkView";
 import {
+  activeIdeasCount,
   activeLocale,
   currentAppearance,
   currentCloudSyncConfig,
@@ -51,6 +58,7 @@ import {
   currentSidebarWidth,
   formatHours,
   formatHoursNumber,
+  ideas,
   isBoardMode,
   isCloudSyncConfigured,
   isCommandPaletteOpen,
@@ -66,7 +74,9 @@ import {
   openAppearanceModal,
   openCommandPalette,
   openCycleModal,
+  openEditIdeaModal,
   openIssueDetail,
+  openNewIdeaModal,
   openNewIssueModal,
   openNewLogModal,
   openPreviewModal,
@@ -135,12 +145,19 @@ function MainWorkspaceContent() {
             when={currentPage() === "month"}
             else={
               <If
-                when={
-                  currentPage() === "projects" || currentPage() === "cycles"
+                when={currentPage() === "ideas"}
+                else={
+                  <If
+                    when={
+                      currentPage() === "projects" || currentPage() === "cycles"
+                    }
+                    else={<WorkView />}
+                  >
+                    <CollectionsView />
+                  </If>
                 }
-                else={<WorkView />}
               >
-                <CollectionsView />
+                <IdeasView />
               </If>
             }
           >
@@ -157,6 +174,7 @@ function MainWorkspaceContent() {
 export function DayfoldApp() {
   // Single-key Linear shortcuts (disabled while typing inside text inputs) + Cmd+K palette.
   keymap.bind("c", () => openNewIssueModal("todo"), { when: "notEditing" });
+  keymap.bind("n", () => openNewIdeaModal(), { when: "notEditing" });
   keymap.bind("l", () => openNewLogModal(null), { when: "notEditing" });
   keymap.bind("t", () => navigateTo("month"), { when: "notEditing" });
   keymap.bind("mod+k", openCommandPalette);
@@ -185,9 +203,10 @@ export function DayfoldApp() {
       };
     });
 
-    // macOS / Desktop Menu Bar Tray: Dayfold icon + today's hours progress (`5.5/8h`) + quick menu.
-    effect(() => {
-      activeLocale();
+    // macOS / Desktop Menu Bar Tray: clean Dayfold icon + quick menu.
+    // Never call `Tray.set(null)` inside an `effect` cleanup — destroying and recreating
+    // `NSStatusItem` on every reactive update causes the menu bar icon to flash and shift layout.
+    const updateTray = () => {
       const todayMinutes = logsOnDate(todayDate()).reduce(
         (sum, item) => sum + item.durationMinutes,
         0,
@@ -204,7 +223,7 @@ export function DayfoldApp() {
       Tray.set({
         icon: trayIcon,
         tooltip: t("tray.tooltip", { logged: formatHours(todayMinutes) }),
-        title: [{ text: `${formatHoursNumber(todayMinutes)}/8h` }],
+        onMenuOpen: updateTray,
         menu: [
           {
             label: t("tray.todayStatus", { logged: formatHours(todayMinutes) }),
@@ -224,6 +243,13 @@ export function DayfoldApp() {
             onSelect: () => {
               bringToFront();
               openNewIssueModal("todo");
+            },
+          },
+          {
+            label: t("ideas.trayQuickIdea"),
+            onSelect: () => {
+              bringToFront();
+              openNewIdeaModal();
             },
           },
           {
@@ -252,10 +278,18 @@ export function DayfoldApp() {
           },
         ],
       });
+    };
 
-      return () => {
-        Tray.set(null);
-      };
+    let lastTrayKey = "";
+    effect(() => {
+      const key = `${activeLocale()}|${currentGlobalShortcut()}`;
+      if (key === lastTrayKey) return;
+      lastTrayKey = key;
+      updateTray();
+    });
+
+    cleanup(() => {
+      Tray.set(null);
     });
 
     effect(() => {
@@ -299,6 +333,11 @@ export function DayfoldApp() {
               label: t("menu.newIssue"),
               shortcut: "mod+n",
               onSelect: () => openNewIssueModal("todo"),
+            },
+            {
+              label: t("ideas.menuNewIdea"),
+              shortcut: "mod+shift+n",
+              onSelect: () => openNewIdeaModal(),
             },
             {
               label: t("menu.newLog"),
@@ -353,20 +392,26 @@ export function DayfoldApp() {
               onSelect: () => navigateTo("work"),
             },
             {
-              label: t("nav.projects"),
+              label: t("nav.ideas"),
               shortcut: "mod+2",
+              checked: nav === "ideas",
+              onSelect: () => navigateTo("ideas"),
+            },
+            {
+              label: t("nav.projects"),
+              shortcut: "mod+3",
               checked: nav === "projects",
               onSelect: () => navigateTo("projects"),
             },
             {
               label: t("nav.cycles"),
-              shortcut: "mod+3",
+              shortcut: "mod+4",
               checked: nav === "cycles",
               onSelect: () => navigateTo("cycles"),
             },
             {
               label: t("nav.month"),
-              shortcut: "mod+4",
+              shortcut: "mod+5",
               checked: nav === "month",
               onSelect: () => navigateTo("month"),
             },
@@ -562,6 +607,8 @@ export function DayfoldApp() {
       const target = rawUrl.slice("dayfold://".length).split("?")[0]?.replace(/^\/+|\/+$/g, "");
       if (target === "log") {
         openNewLogModal(null);
+      } else if (target === "idea") {
+        openNewIdeaModal();
       } else if (target === "timesheet") {
         navigateTo("month");
       } else if (target === "new-issue") {
@@ -608,6 +655,7 @@ export function DayfoldApp() {
   const commandItems = (): CommandItem[] => {
     const actionsGroup = t("cmd.groupActions");
     const prefsGroup = t("cmd.groupAppearance");
+    const ideasGroup = t("ideas.cmdGroup");
     const issuesGroup = t("cmd.groupIssues");
     const projectsGroup = t("cmd.groupProjects");
 
@@ -617,6 +665,12 @@ export function DayfoldApp() {
         label: t("cmd.newIssue"),
         group: actionsGroup,
         keywords: ["new", "issue", "create", "任务", "新增"],
+      },
+      {
+        id: "cmd:new-idea",
+        label: t("ideas.cmdNewIdea"),
+        group: actionsGroup,
+        keywords: ["idea", "spark", "note", "灵感", "靈感", "想法", "速记"],
       },
       {
         id: "cmd:new-log",
@@ -705,6 +759,20 @@ export function DayfoldApp() {
       };
     });
 
+    const ideaItems: CommandItem[] = ideas().map((it) => {
+      const pName = projectById(it.projectId)?.name ?? "";
+      const summary =
+        it.title.trim() ||
+        it.content.split("\n")[0]?.trim() ||
+        t("ideas.title");
+      return {
+        id: `idea:${it.id}`,
+        label: `${summary}${pName ? ` · ${pName}` : ""}`,
+        group: ideasGroup,
+        keywords: [it.title, it.content, pName],
+      };
+    });
+
     const projectItems: CommandItem[] = projects().map((p) => ({
       id: `project:${p.id}`,
       label: `${p.name} (${p.code})${p.defaultResourceCode ? ` · ${p.defaultResourceCode}` : ""}`,
@@ -712,11 +780,18 @@ export function DayfoldApp() {
       keywords: [p.name, p.code, p.defaultResourceCode],
     }));
 
-    return [...quickActions, ...preferenceActions, ...issueItems, ...projectItems];
+    return [
+      ...quickActions,
+      ...preferenceActions,
+      ...ideaItems,
+      ...issueItems,
+      ...projectItems,
+    ];
   };
 
   const handleCommandSelect = (id: string) => {
     if (id === "cmd:new-issue") openNewIssueModal("todo");
+    else if (id === "cmd:new-idea") openNewIdeaModal();
     else if (id === "cmd:new-log") openNewLogModal(null);
     else if (id === "cmd:go-month") navigateTo("month");
     else if (id === "cmd:template") openTemplateModal();
@@ -731,7 +806,10 @@ export function DayfoldApp() {
     else if (id === "cmd:lang:zh-CN") setLanguageCommand("zh-CN");
     else if (id === "cmd:lang:zh-TW") setLanguageCommand("zh-TW");
     else if (id === "cmd:lang:en") setLanguageCommand("en");
-    else if (id.startsWith("issue:")) openIssueDetail(id.slice("issue:".length));
+    else if (id.startsWith("idea:")) {
+      navigateTo("ideas");
+      openEditIdeaModal(id.slice("idea:".length));
+    } else if (id.startsWith("issue:")) openIssueDetail(id.slice("issue:".length));
     else if (id.startsWith("project:")) navigateTo("project", id.slice("project:".length));
   };
 
@@ -758,10 +836,18 @@ export function DayfoldApp() {
             <MobileBottomTabs
               activeKey={currentNavSection()}
               onSelect={(key) =>
-                navigateTo(key as "work" | "projects" | "cycles" | "month")
+                navigateTo(
+                  key as "work" | "ideas" | "projects" | "cycles" | "month",
+                )
               }
               items={[
                 { key: "work", label: t("nav.workMobile"), icon: "list-todo" },
+                {
+                  key: "ideas",
+                  label: t("nav.ideas"),
+                  icon: "lightbulb",
+                  badgeCount: activeIdeasCount(),
+                },
                 { key: "projects", label: t("nav.projects"), icon: "layers" },
                 { key: "cycles", label: t("nav.cycles"), icon: "repeat-2" },
                 {
@@ -823,6 +909,8 @@ export function DayfoldApp() {
       {/* Modals, Composers & Notifications */}
       <AppearanceModal />
       <IssueComposerModal />
+      <IdeaComposerModal />
+      <IdeaImagePreviewModal />
       <LogComposerModal />
       <PreviewExportModal />
       <TemplateInspectorModal />

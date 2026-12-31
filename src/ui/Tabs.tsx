@@ -39,10 +39,10 @@ export function SegmentedControl(props: SegmentedControlProps) {
   return (
     <BaseTabs
       accessibilityLabel={props.accessibilityLabel}
-      class={`self-start flex-row items-center gap-0.5 rounded-(--radius) bg-surface-subtle p-0.5 ${
+      class={`self-start flex-row items-center gap-0.5 rounded-(--radius) border border-border-line bg-segment-track p-0.5 ${
         props.class ?? ""
       }`}
-      indicatorClass="rounded-(--radius-sm) bg-surface-selected transition-all duration-200 ease-in-out motion-reduce:transition-none"
+      indicatorClass="top-0.5 bottom-0.5 rounded-(--radius-sm) border border-border bg-segment-active shadow-xs transition-all duration-200 ease-in-out motion-reduce:transition-none"
     >
       <Each of={props.options} key={(o) => o.value}>
         {(opt) => {
@@ -57,9 +57,9 @@ export function SegmentedControl(props: SegmentedControlProps) {
                   props.onChange(opt().value);
                 }
               }}
-              class={`flex-row items-center justify-center gap-1.5 rounded-(--radius-sm) ${
-                isMobileUI() ? "min-h-11 px-3" : "min-h-7 px-2.5"
-              } hover:bg-surface-hover/60 ${colorMotion} ${focusRing}`}
+              class={`group flex-row items-center justify-center gap-1.5 rounded-(--radius-sm) ${
+                isMobileUI() ? "min-h-11 px-3" : "min-h-7 px-3"
+              } ${active() ? "" : "hover:bg-segment-hover"} ${colorMotion} ${focusRing}`}
             >
               <If when={opt().icon}>
                 {(name) => (
@@ -68,7 +68,9 @@ export function SegmentedControl(props: SegmentedControlProps) {
               </If>
               <Text
                 class={`${isMobileUI() ? "text-sm" : "text-xs"} leading-4 ${
-                  active() ? "font-medium text-foreground" : "text-muted-foreground"
+                  active()
+                    ? "font-semibold text-foreground"
+                    : "font-medium text-text-secondary group-hover:text-foreground"
                 }`}
               >
                 {opt().label}

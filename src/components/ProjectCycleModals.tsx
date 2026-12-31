@@ -339,9 +339,10 @@ function formatGlobalShortcutDisplay(): string {
 const SHORTCUT_ROW_KEYS: Array<[MessageKey, string]> = [
   ["shortcuts.search", "⌘ K"],
   ["shortcuts.newIssue", "C"],
+  ["shortcuts.newIdea", "N"],
   ["shortcuts.newLog", "L"],
   ["shortcuts.timesheet", "T"],
-  ["shortcuts.switchViews", "⌘ 1–4"],
+  ["shortcuts.switchViews", "⌘ 1–5"],
   ["shortcuts.toggleSidebar", "⌘ B"],
   ["shortcuts.moveCard", "⌥ ↑↓←→"],
   ["shortcuts.preferences", "⌘ ,"],

@@ -10,9 +10,10 @@ use rusqlite::{Connection, OptionalExtension, backup::Backup, params};
 use uuid::Uuid;
 
 use crate::models::{
-    CycleInput, CycleRecord, ExportHistoryRecord, ExportRowPreview, IssueInput, IssueRecord,
-    LabelRecord, LogValidation, MonthPreview, ProjectInput, ProjectRecord, SyncMergeReport,
-    TemplateSummary, WorkLogInput, WorkLogRecord, WorkspaceSnapshot,
+    CycleInput, CycleRecord, ExportHistoryRecord, ExportRowPreview, IdeaChecklistItem,
+    IdeaImageAttachment, IdeaInput, IdeaRecord, IssueInput, IssueRecord, LabelRecord,
+    LogValidation, MonthPreview, ProjectInput, ProjectRecord, SyncMergeReport, TemplateSummary,
+    WorkLogInput, WorkLogRecord, WorkspaceSnapshot,
 };
 use crate::xlsm::{
     DEFAULT_WORK_TYPES, ParsedWorkbook, XlsmRowToWrite, load_workbook, minutes_to_hours_text,
@@ -236,6 +237,7 @@ impl Database {
         if !db.is_initialized()? {
             db.seed_demo_data()?;
         }
+        db.ensure_default_labels()?;
 
         if existed_before {
             db.ensure_daily_backup();
@@ -480,6 +482,51 @@ impl Database {
             tx.commit()
                 .map_err(|e| format!("提交去重迁移 V5 失败：{e}"))?;
         }
+
+        let applied_v6: Option<i32> = self
+            .conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = 6",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("读取迁移记录 V6 失败：{e}"))?;
+        if applied_v6.is_none() {
+            let tx = self
+                .conn
+                .transaction()
+                .map_err(|e| format!("开启灵感表迁移事务 V6 失败：{e}"))?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS ideas (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL DEFAULT '',
+                    project_id TEXT,
+                    label_ids_json TEXT NOT NULL DEFAULT '[]',
+                    checklist_json TEXT NOT NULL DEFAULT '[]',
+                    images_json TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    is_pinned INTEGER NOT NULL DEFAULT 0,
+                    linked_issue_id TEXT,
+                    sync_version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    deleted_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_ideas_status_updated
+                    ON ideas(status, is_pinned DESC, updated_at DESC)
+                    WHERE deleted_at IS NULL;",
+            )
+            .map_err(|e| format!("创建灵感表 V6 失败：{e}"))?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?1)",
+                params![now_iso()],
+            )
+            .map_err(|e| format!("写入迁移记录 V6 失败：{e}"))?;
+            tx.commit()
+                .map_err(|e| format!("提交灵感表迁移 V6 失败：{e}"))?;
+        }
         Ok(())
     }
 
@@ -587,11 +634,162 @@ impl Database {
         self.snapshot()
     }
 
-    /// Clears all issues, projects, cycles, labels, and work logs for a blank workspace.
+    /// Soft-deletes all active issues, projects, cycles, labels, and work logs with fresh LWW
+    /// tombstones (`deleted_at`, `updated_at`, `sync_version + 1`) so cleared records propagate
+    /// cleanly across cloud sync and are never resurrected by stale remote snapshots.
+    /// Re-seeds the built-in default labels (`Bug`, `Feature`).
     pub fn clear_workspace_data(&mut self) -> Result<WorkspaceSnapshot, String> {
-        self.clear_domain_tables()?;
+        let now = now_iso();
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启清空工作区事务失败：{e}"))?;
+        tx.execute_batch("DELETE FROM issue_labels; DELETE FROM timesheet_mappings;")
+            .map_err(|e| format!("清理关联关系失败：{e}"))?;
+        for table in ["work_logs", "ideas", "issues", "cycles", "labels", "projects"] {
+            let sql = format!(
+                "UPDATE {table}
+                 SET deleted_at = ?1, updated_at = ?1, sync_version = sync_version + 1
+                 WHERE deleted_at IS NULL"
+            );
+            tx.execute(&sql, params![now])
+                .map_err(|e| format!("标记清空 {table} 失败：{e}"))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("提交清空工作区事务失败：{e}"))?;
+
         self.set_setting("initialized", "empty")?;
+        self.set_setting("default_labels_seeded", "0")?;
+        self.ensure_default_labels()?;
         self.snapshot()
+    }
+
+    /// Ensures the built-in default labels (`Bug`, `Feature`) exist on first launch or after clearing.
+    pub fn ensure_default_labels(&mut self) -> Result<(), String> {
+        let already: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'default_labels_seeded'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("读取默认标签状态失败：{e}"))?;
+        let active_count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM labels WHERE deleted_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if already.as_deref() == Some("1") && active_count > 0 {
+            return Ok(());
+        }
+
+        let ts = now_iso();
+        for (id, name, color) in [
+            ("default-label-bug", "Bug", 6_i32),
+            ("default-label-feature", "Feature", 0_i32),
+        ] {
+            let exists_by_name: bool = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) > 0 FROM labels WHERE LOWER(name) = LOWER(?1) AND deleted_at IS NULL",
+                    params![name],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if !exists_by_name {
+                self.conn
+                    .execute(
+                        "INSERT INTO labels (id, name, color_index, sync_version, created_at, updated_at, deleted_at)
+                         VALUES (?1, ?2, ?3, 1, ?4, ?4, NULL)
+                         ON CONFLICT(id) DO UPDATE SET name = excluded.name, color_index = excluded.color_index, deleted_at = NULL, updated_at = excluded.updated_at",
+                        params![id, name, color, ts],
+                    )
+                    .map_err(|e| format!("初始化默认标签 {name} 失败：{e}"))?;
+            }
+        }
+        self.set_setting("default_labels_seeded", "1")?;
+        Ok(())
+    }
+
+    /// Creates or updates a reusable issue label.
+    pub fn save_label(
+        &mut self,
+        id: Option<String>,
+        name: String,
+        color_index: i32,
+    ) -> Result<LabelRecord, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("请填写标签名称。".to_string());
+        }
+        let color = color_index.clamp(0, 7);
+        let now = now_iso();
+
+        // Reuse existing active label if the same name already exists when creating.
+        if id.as_deref().map(str::trim).filter(|s| !s.is_empty()).is_none() {
+            let existing: Option<(String, String, i32)> = self
+                .conn
+                .query_row(
+                    "SELECT id, name, color_index FROM labels WHERE LOWER(name) = LOWER(?1) AND deleted_at IS NULL LIMIT 1",
+                    params![trimmed],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| format!("检查标签重名失败：{e}"))?;
+            if let Some((eid, ename, ecolor)) = existing {
+                return Ok(LabelRecord {
+                    id: eid,
+                    name: ename,
+                    color_index: ecolor,
+                });
+            }
+        }
+
+        let target_id = if let Some(existing_id) = id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.conn
+                .execute(
+                    "UPDATE labels SET name = ?1, color_index = ?2, sync_version = sync_version + 1, updated_at = ?3 WHERE id = ?4 AND deleted_at IS NULL",
+                    params![trimmed, color, now, existing_id],
+                )
+                .map_err(|e| format!("更新标签失败：{e}"))?;
+            existing_id.to_string()
+        } else {
+            let new_id = Uuid::new_v4().to_string();
+            self.conn
+                .execute(
+                    "INSERT INTO labels (id, name, color_index, sync_version, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+                    params![new_id, trimmed, color, now],
+                )
+                .map_err(|e| format!("创建标签失败：{e}"))?;
+            new_id
+        };
+
+        Ok(LabelRecord {
+            id: target_id,
+            name: trimmed.to_string(),
+            color_index: color,
+        })
+    }
+
+    /// Soft-deletes a label and detaches it from issues.
+    pub fn delete_label(&mut self, id: &str) -> Result<bool, String> {
+        let now = now_iso();
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE labels SET deleted_at = ?1, sync_version = sync_version + 1, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+                params![now, id],
+            )
+            .map_err(|e| format!("删除标签失败：{e}"))?;
+        let _ = self
+            .conn
+            .execute("DELETE FROM issue_labels WHERE label_id = ?1", params![id]);
+        Ok(changed > 0)
     }
 
     fn clear_domain_tables(&mut self) -> Result<(), String> {
@@ -599,6 +797,7 @@ impl Database {
             .execute_batch(
                 "DELETE FROM issue_labels;
                  DELETE FROM labels;
+                 DELETE FROM ideas;
                  DELETE FROM work_logs;
                  DELETE FROM issues;
                  DELETE FROM cycles;
@@ -685,38 +884,33 @@ impl Database {
             .map_err(|e| format!("初始化示例迭代失败：{e}"))?;
         }
 
-        let l1 = "demo-label-1".to_string();
-        let l2 = "demo-label-2".to_string();
-        let l3 = "demo-label-3".to_string();
-        for (id, name, color) in [
-            (&l1, "支付链路", 0),
-            (&l2, "安全合规", 1),
-            (&l3, "对账导出", 2),
-        ] {
+        let l_bug = "default-label-bug".to_string();
+        let l_feat = "default-label-feature".to_string();
+        for (id, name, color) in [(&l_bug, "Bug", 6_i32), (&l_feat, "Feature", 0_i32)] {
             tx.execute(
                 "INSERT INTO labels (id, name, color_index, sync_version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, 1, ?4, ?4)",
                 params![id, name, color, ts],
             )
-            .map_err(|e| format!("初始化示例标签失败：{e}"))?;
+            .map_err(|e| format!("初始化默认标签失败：{e}"))?;
         }
 
         let raw_issues: &[(&str, i32, &str, &str, &str, i32, &str, Option<&str>, &str)] = &[
-            ("PAY-42", 42, "修复支付后订单状态不刷新", &p1_id, "in_progress", 3, "用户完成付款返回 App 后，主动查询订单状态。若银行仍在处理，允许用户手动刷新。", Some(&c26), &l1),
-            ("ACC-18", 18, "接入新设备登录验证", &p2_id, "in_progress", 2, "新设备首次登录时验证身份，支持验证码超时后重新发送。", Some(&c26), &l2),
-            ("FIN-09", 9, "对账单支持按结算日期筛选", &p3_id, "in_progress", 2, "增加开始和结束日期，筛选结果和导出条件保持一致。", Some(&c26), &l3),
-            ("PAY-45", 45, "补充弱网下的支付异常提示", &p1_id, "todo", 3, "区分网络超时和付款失败，避免用户重复支付。", Some(&c26), &l1),
-            ("ACC-21", 21, "新增可信设备管理入口", &p2_id, "todo", 2, "在安全设置中展示已验证的设备，支持移除。", Some(&c26), &l2),
-            ("FIN-12", 12, "校验导出文件的金额精度", &p3_id, "todo", 1, "确认小数金额和退款金额在导出后保持一致。", Some(&c26), &l3),
-            ("PAY-47", 47, "整理支付结果页验收清单", &p1_id, "todo", 1, "补全异常场景和预期提示。", Some(&c26), &l1),
-            ("PAY-39", 39, "梳理支付回调的异常路径", &p1_id, "done", 2, "对齐各类支付结果对应的页面状态。", Some(&c26), &l1),
-            ("FIN-06", 6, "统一账单下载文件名", &p3_id, "done", 1, "文件名包含结算月份和账单类型。", Some(&c26), &l3),
-            ("ACC-16", 16, "修复验证码重发倒计时", &p2_id, "done", 2, "切换到后台再返回时保持准确的时间。", Some(&c26), &l2),
-            ("ACC-24", 24, "评估短信验证的替代方案", &p2_id, "todo", 1, "对比不同验证方式的适用场景。", None, &l2),
-            ("FIN-15", 15, "增加对账差异通知", &p3_id, "todo", 2, "支持按日汇总差异。", Some(&c27), &l3),
-            ("PAY-30", 30, "重构支付结果页", &p1_id, "done", 2, "整合不同支付渠道的结果页面。", Some(&c25), &l1),
-            ("ACC-12", 12, "优化登录验证流程", &p2_id, "done", 1, "整理设备和身份校验规则。", Some(&c25), &l2),
-            ("FIN-03", 3, "补齐月度账单导出能力", &p3_id, "done", 2, "对齐账单下载格式。", Some(&c24), &l3),
+            ("PAY-42", 42, "修复支付后订单状态不刷新", &p1_id, "in_progress", 3, "用户完成付款返回 App 后，主动查询订单状态。若银行仍在处理，允许用户手动刷新。", Some(&c26), &l_bug),
+            ("ACC-18", 18, "接入新设备登录验证", &p2_id, "in_progress", 2, "新设备首次登录时验证身份，支持验证码超时后重新发送。", Some(&c26), &l_feat),
+            ("FIN-09", 9, "对账单支持按结算日期筛选", &p3_id, "in_progress", 2, "增加开始和结束日期，筛选结果和导出条件保持一致。", Some(&c26), &l_feat),
+            ("PAY-45", 45, "补充弱网下的支付异常提示", &p1_id, "todo", 3, "区分网络超时和付款失败，避免用户重复支付。", Some(&c26), &l_bug),
+            ("ACC-21", 21, "新增可信设备管理入口", &p2_id, "todo", 2, "在安全设置中展示已验证的设备，支持移除。", Some(&c26), &l_feat),
+            ("FIN-12", 12, "校验导出文件的金额精度", &p3_id, "todo", 1, "确认小数金额和退款金额在导出后保持一致。", Some(&c26), &l_bug),
+            ("PAY-47", 47, "整理支付结果页验收清单", &p1_id, "todo", 1, "补全异常场景和预期提示。", Some(&c26), &l_feat),
+            ("PAY-39", 39, "梳理支付回调的异常路径", &p1_id, "done", 2, "对齐各类支付结果对应的页面状态。", Some(&c26), &l_bug),
+            ("FIN-06", 6, "统一账单下载文件名", &p3_id, "done", 1, "文件名包含结算月份和账单类型。", Some(&c26), &l_feat),
+            ("ACC-16", 16, "修复验证码重发倒计时", &p2_id, "done", 2, "切换到后台再返回时保持准确的时间。", Some(&c26), &l_bug),
+            ("ACC-24", 24, "评估短信验证的替代方案", &p2_id, "todo", 1, "对比不同验证方式的适用场景。", None, &l_feat),
+            ("FIN-15", 15, "增加对账差异通知", &p3_id, "todo", 2, "支持按日汇总差异。", Some(&c27), &l_feat),
+            ("PAY-30", 30, "重构支付结果页", &p1_id, "done", 2, "整合不同支付渠道的结果页面。", Some(&c25), &l_feat),
+            ("ACC-12", 12, "优化登录验证流程", &p2_id, "done", 1, "整理设备和身份校验规则。", Some(&c25), &l_feat),
+            ("FIN-03", 3, "补齐月度账单导出能力", &p3_id, "done", 2, "对齐账单下载格式。", Some(&c24), &l_feat),
         ];
 
         let mut issue_map: HashMap<&str, (String, String, String, String)> = HashMap::new();
@@ -1116,6 +1310,7 @@ impl Database {
         let cycles = self.list_cycles()?;
         let issues = self.list_issues()?;
         let labels = self.list_labels()?;
+        let ideas = self.list_ideas()?;
         let logs = self.list_work_logs()?;
         let templates_full = self.load_templates_internal()?;
         let export_history = self.list_export_history()?;
@@ -1176,6 +1371,7 @@ impl Database {
             cycles,
             issues,
             labels,
+            ideas,
             logs,
             active_template: active_pair.map(|(s, _)| s),
             templates,
@@ -1185,6 +1381,328 @@ impl Database {
             appearance,
             language,
         })
+    }
+
+    pub fn list_ideas(&self) -> Result<Vec<IdeaRecord>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, title, content, project_id, label_ids_json, checklist_json, images_json,
+                        status, is_pinned, linked_issue_id, sync_version, created_at, updated_at
+                 FROM ideas
+                 WHERE deleted_at IS NULL
+                 ORDER BY is_pinned DESC, updated_at DESC, created_at DESC",
+            )
+            .map_err(|e| format!("查询灵感列表失败：{e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let label_json: String = r.get(4)?;
+                let checklist_json: String = r.get(5)?;
+                let images_json: String = r.get(6)?;
+                let label_ids: Vec<String> = serde_json::from_str(&label_json).unwrap_or_default();
+                let checklist: Vec<IdeaChecklistItem> =
+                    serde_json::from_str(&checklist_json).unwrap_or_default();
+                let images: Vec<IdeaImageAttachment> =
+                    serde_json::from_str(&images_json).unwrap_or_default();
+                Ok(IdeaRecord {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    content: r.get(2)?,
+                    project_id: r.get(3)?,
+                    label_ids,
+                    checklist,
+                    images,
+                    status: r.get(7)?,
+                    is_pinned: r.get::<_, i32>(8)? != 0,
+                    linked_issue_id: r.get(9)?,
+                    sync_version: r.get(10)?,
+                    created_at: r.get(11)?,
+                    updated_at: r.get(12)?,
+                })
+            })
+            .map_err(|e| format!("读取灵感列表失败：{e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("解析灵感记录失败：{e}"))
+    }
+
+    pub fn save_idea(&mut self, input: IdeaInput) -> Result<IdeaRecord, String> {
+        let title = input.title.trim().to_string();
+        let content = input.content.trim().to_string();
+        let project_id = input
+            .project_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let linked_issue_id = input
+            .linked_issue_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let label_ids: Vec<String> = input
+            .label_ids
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let checklist: Vec<IdeaChecklistItem> = input
+            .checklist
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|item| {
+                let text = item.text.trim().to_string();
+                if text.is_empty() {
+                    return None;
+                }
+                let id = if item.id.trim().is_empty() {
+                    Uuid::new_v4().to_string()
+                } else {
+                    item.id.trim().to_string()
+                };
+                Some(IdeaChecklistItem {
+                    id,
+                    text,
+                    checked: item.checked,
+                })
+            })
+            .collect();
+        let images: Vec<IdeaImageAttachment> = input
+            .images
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|img| {
+                let data_url = img.data_url.trim().to_string();
+                if data_url.is_empty() {
+                    return None;
+                }
+                let id = if img.id.trim().is_empty() {
+                    Uuid::new_v4().to_string()
+                } else {
+                    img.id.trim().to_string()
+                };
+                Some(IdeaImageAttachment {
+                    id,
+                    name: img.name.trim().to_string(),
+                    mime_type: img.mime_type.trim().to_string(),
+                    data_url,
+                })
+            })
+            .collect();
+
+        if title.is_empty() && content.is_empty() && checklist.is_empty() && images.is_empty() {
+            return Err("请填写灵感标题、正文、待办项或添加图片。".to_string());
+        }
+
+        let status = match input.status.as_deref().unwrap_or("active").trim() {
+            "active" => "active",
+            "converted" => "converted",
+            "archived" => "archived",
+            _ => "active",
+        }
+        .to_string();
+
+        let label_ids_json =
+            serde_json::to_string(&label_ids).map_err(|e| format!("序列化灵感标签失败：{e}"))?;
+        let checklist_json =
+            serde_json::to_string(&checklist).map_err(|e| format!("序列化待办清单失败：{e}"))?;
+        let images_json =
+            serde_json::to_string(&images).map_err(|e| format!("序列化图片附件失败：{e}"))?;
+        let now = now_iso();
+
+        if let Some(id) = input.id.filter(|s| !s.trim().is_empty()) {
+            let existing = self
+                .list_ideas()?
+                .into_iter()
+                .find(|it| it.id == id)
+                .ok_or_else(|| "未找到要编辑的灵感。".to_string())?;
+            let is_pinned = input.is_pinned.unwrap_or(existing.is_pinned);
+            let final_status = input.status.map(|_| status).unwrap_or(existing.status);
+            let final_linked = linked_issue_id.or(existing.linked_issue_id);
+            let next_ver = existing.sync_version + 1;
+
+            self.conn
+                .execute(
+                    "UPDATE ideas
+                     SET title = ?1, content = ?2, project_id = ?3, label_ids_json = ?4,
+                         checklist_json = ?5, images_json = ?6, status = ?7, is_pinned = ?8,
+                         linked_issue_id = ?9, sync_version = ?10, updated_at = ?11
+                     WHERE id = ?12",
+                    params![
+                        title,
+                        content,
+                        project_id,
+                        label_ids_json,
+                        checklist_json,
+                        images_json,
+                        final_status,
+                        i32::from(is_pinned),
+                        final_linked,
+                        next_ver,
+                        now,
+                        id
+                    ],
+                )
+                .map_err(|e| format!("更新灵感失败：{e}"))?;
+
+            return Ok(IdeaRecord {
+                id,
+                title,
+                content,
+                project_id,
+                label_ids,
+                checklist,
+                images,
+                status: final_status,
+                is_pinned,
+                linked_issue_id: final_linked,
+                sync_version: next_ver,
+                created_at: existing.created_at,
+                updated_at: now,
+            });
+        }
+
+        let id = Uuid::new_v4().to_string();
+        let is_pinned = input.is_pinned.unwrap_or(false);
+        self.conn
+            .execute(
+                "INSERT INTO ideas (
+                    id, title, content, project_id, label_ids_json, checklist_json, images_json,
+                    status, is_pinned, linked_issue_id, sync_version, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?11)",
+                params![
+                    id,
+                    title,
+                    content,
+                    project_id,
+                    label_ids_json,
+                    checklist_json,
+                    images_json,
+                    status,
+                    i32::from(is_pinned),
+                    linked_issue_id,
+                    now
+                ],
+            )
+            .map_err(|e| format!("创建灵感失败：{e}"))?;
+
+        Ok(IdeaRecord {
+            id,
+            title,
+            content,
+            project_id,
+            label_ids,
+            checklist,
+            images,
+            status,
+            is_pinned,
+            linked_issue_id,
+            sync_version: 1,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn toggle_idea_checklist_item(
+        &mut self,
+        idea_id: &str,
+        item_id: &str,
+    ) -> Result<IdeaRecord, String> {
+        let mut idea = self
+            .list_ideas()?
+            .into_iter()
+            .find(|it| it.id == idea_id)
+            .ok_or_else(|| "未找到该灵感。".to_string())?;
+        let mut found = false;
+        for item in &mut idea.checklist {
+            if item.id == item_id {
+                item.checked = !item.checked;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err("未找到该待办项。".to_string());
+        }
+        let checklist_json = serde_json::to_string(&idea.checklist)
+            .map_err(|e| format!("序列化待办清单失败：{e}"))?;
+        let now = now_iso();
+        let next_ver = idea.sync_version + 1;
+        self.conn
+            .execute(
+                "UPDATE ideas SET checklist_json = ?1, sync_version = ?2, updated_at = ?3 WHERE id = ?4",
+                params![checklist_json, next_ver, now, idea_id],
+            )
+            .map_err(|e| format!("更新待办项状态失败：{e}"))?;
+        idea.sync_version = next_ver;
+        idea.updated_at = now;
+        Ok(idea)
+    }
+
+    pub fn set_idea_status(
+        &mut self,
+        id: &str,
+        status: &str,
+        linked_issue_id: Option<&str>,
+    ) -> Result<IdeaRecord, String> {
+        let normalized = match status.trim() {
+            "active" => "active",
+            "converted" => "converted",
+            "archived" => "archived",
+            _ => return Err("不支持的灵感状态。".to_string()),
+        };
+        let mut idea = self
+            .list_ideas()?
+            .into_iter()
+            .find(|it| it.id == id)
+            .ok_or_else(|| "未找到该灵感。".to_string())?;
+        let now = now_iso();
+        let next_ver = idea.sync_version + 1;
+        let next_linked = match linked_issue_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(iid) => Some(iid.to_string()),
+            None => idea.linked_issue_id.clone(),
+        };
+        self.conn
+            .execute(
+                "UPDATE ideas SET status = ?1, linked_issue_id = ?2, sync_version = ?3, updated_at = ?4 WHERE id = ?5",
+                params![normalized, next_linked, next_ver, now, id],
+            )
+            .map_err(|e| format!("更新灵感状态失败：{e}"))?;
+        idea.status = normalized.to_string();
+        idea.linked_issue_id = next_linked;
+        idea.sync_version = next_ver;
+        idea.updated_at = now;
+        Ok(idea)
+    }
+
+    pub fn set_idea_pinned(&mut self, id: &str, pinned: bool) -> Result<IdeaRecord, String> {
+        let mut idea = self
+            .list_ideas()?
+            .into_iter()
+            .find(|it| it.id == id)
+            .ok_or_else(|| "未找到该灵感。".to_string())?;
+        let now = now_iso();
+        let next_ver = idea.sync_version + 1;
+        self.conn
+            .execute(
+                "UPDATE ideas SET is_pinned = ?1, sync_version = ?2, updated_at = ?3 WHERE id = ?4",
+                params![i32::from(pinned), next_ver, now, id],
+            )
+            .map_err(|e| format!("更新灵感置顶状态失败：{e}"))?;
+        idea.is_pinned = pinned;
+        idea.sync_version = next_ver;
+        idea.updated_at = now;
+        Ok(idea)
+    }
+
+    pub fn delete_idea(&mut self, id: &str) -> Result<bool, String> {
+        let now = now_iso();
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE ideas SET deleted_at = ?1, updated_at = ?1, sync_version = sync_version + 1
+                 WHERE id = ?2 AND deleted_at IS NULL",
+                params![now, id],
+            )
+            .map_err(|e| format!("删除灵感失败：{e}"))?;
+        Ok(changed > 0)
     }
 
     pub fn save_project(&mut self, input: ProjectInput) -> Result<ProjectRecord, String> {
@@ -2750,6 +3268,39 @@ impl Database {
                 .map_err(|e| format!("解析同步工时记录失败：{e}"))?
         };
 
+        let ideas: Vec<SyncIdeaRow> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT id, title, content, project_id, label_ids_json, checklist_json, images_json,
+                            status, is_pinned, linked_issue_id, sync_version, created_at, updated_at, deleted_at
+                     FROM ideas",
+                )
+                .map_err(|e| format!("导出同步灵感失败：{e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(SyncIdeaRow {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        content: r.get(2)?,
+                        project_id: r.get(3)?,
+                        label_ids_json: r.get(4)?,
+                        checklist_json: r.get(5)?,
+                        images_json: r.get(6)?,
+                        status: r.get(7)?,
+                        is_pinned: r.get::<_, i32>(8)? != 0,
+                        linked_issue_id: r.get(9)?,
+                        sync_version: r.get(10)?,
+                        created_at: r.get(11)?,
+                        updated_at: r.get(12)?,
+                        deleted_at: r.get(13)?,
+                    })
+                })
+                .map_err(|e| format!("读取同步灵感失败：{e}"))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("解析同步灵感失败：{e}"))?
+        };
+
         let payload = SyncPayload {
             schema_version: 1,
             exported_at: now_iso(),
@@ -2758,6 +3309,7 @@ impl Database {
             issues,
             labels,
             issue_labels,
+            ideas,
             work_logs,
         };
         serde_json::to_string(&payload).map_err(|e| format!("序列化同步数据包失败：{e}"))
@@ -3068,16 +3620,79 @@ impl Database {
             }
         }
 
+        let mut applied_ideas = 0_i32;
+        for row in &payload.ideas {
+            let local: Option<(String, i32)> = tx
+                .query_row(
+                    "SELECT updated_at, sync_version FROM ideas WHERE id = ?1",
+                    params![row.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| format!("查询本地灵感同步状态失败：{e}"))?;
+            let should_apply = match local {
+                None => true,
+                Some((local_updated, local_ver)) => {
+                    is_incoming_newer(&row.updated_at, row.sync_version, &local_updated, local_ver)
+                }
+            };
+            if should_apply {
+                tx.execute(
+                    "INSERT INTO ideas (
+                        id, title, content, project_id, label_ids_json, checklist_json, images_json,
+                        status, is_pinned, linked_issue_id, sync_version, created_at, updated_at, deleted_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                     ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        content = excluded.content,
+                        project_id = excluded.project_id,
+                        label_ids_json = excluded.label_ids_json,
+                        checklist_json = excluded.checklist_json,
+                        images_json = excluded.images_json,
+                        status = excluded.status,
+                        is_pinned = excluded.is_pinned,
+                        linked_issue_id = excluded.linked_issue_id,
+                        sync_version = excluded.sync_version,
+                        created_at = excluded.created_at,
+                        updated_at = excluded.updated_at,
+                        deleted_at = excluded.deleted_at",
+                    params![
+                        row.id,
+                        row.title,
+                        row.content,
+                        row.project_id,
+                        row.label_ids_json,
+                        row.checklist_json,
+                        row.images_json,
+                        row.status,
+                        i32::from(row.is_pinned),
+                        row.linked_issue_id,
+                        row.sync_version,
+                        row.created_at,
+                        row.updated_at,
+                        row.deleted_at
+                    ],
+                )
+                .map_err(|e| format!("合并灵感记录失败：{e}"))?;
+                applied_ideas += 1;
+            }
+        }
+
         Self::deduplicate_seeded_copies_in_tx(&tx)?;
         tx.commit().map_err(|e| format!("提交同步合并事务失败：{e}"))?;
 
-        let total_applied =
-            applied_projects + applied_cycles + applied_issues + applied_labels + applied_logs;
+        let total_applied = applied_projects
+            + applied_cycles
+            + applied_issues
+            + applied_labels
+            + applied_ideas
+            + applied_logs;
         Ok(SyncMergeReport {
             applied_projects,
             applied_cycles,
             applied_issues,
             applied_labels,
+            applied_ideas,
             applied_logs,
             total_applied,
         })
@@ -3438,6 +4053,8 @@ struct SyncPayload {
     #[serde(default)]
     issue_labels: Vec<SyncIssueLabelRow>,
     #[serde(default)]
+    ideas: Vec<SyncIdeaRow>,
+    #[serde(default)]
     work_logs: Vec<SyncWorkLogRow>,
 }
 
@@ -3516,6 +4133,40 @@ struct SyncIssueLabelRow {
     issue_id: String,
     label_id: String,
     created_at: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncIdeaRow {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    content: String,
+    project_id: Option<String>,
+    #[serde(default = "default_json_array")]
+    label_ids_json: String,
+    #[serde(default = "default_json_array")]
+    checklist_json: String,
+    #[serde(default = "default_json_array")]
+    images_json: String,
+    #[serde(default = "default_idea_status")]
+    status: String,
+    #[serde(default)]
+    is_pinned: bool,
+    linked_issue_id: Option<String>,
+    sync_version: i32,
+    created_at: String,
+    updated_at: String,
+    deleted_at: Option<String>,
+}
+
+fn default_json_array() -> String {
+    "[]".to_string()
+}
+
+fn default_idea_status() -> String {
+    "active".to_string()
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

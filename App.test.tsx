@@ -257,7 +257,8 @@ test("kanban board cards support cross-column drag, intra-column reorder, Escape
   await app.waitUntil(() => !app.shows("id:drag-preview-PAY-47"));
   await app.drop();
   const pay47AfterCancel = app.layout("id:board-card-PAY-47")!;
-  expect(pay47AfterCancel.x).toBeGreaterThan(fin09Before.x + 100);
+  // Todo column sits to the left of In progress (Todo -> In progress -> Done)
+  expect(pay47AfterCancel.x).toBeLessThan(fin09Before.x - 100);
 
   // 2. Cross-column drag: drag PAY-47 from Todo onto FIN-09 in In progress
   await app.drag("id:board-card-PAY-47", "id:board-card-FIN-09");
@@ -373,7 +374,7 @@ test("monthly timesheet calendar displays weekdays, China holidays/makeup workda
   await app.waitFor("Sun");
   await app.waitFor("/ 184 h");
   await app.waitFor("21 / 23");
-  await app.waitFor("Incomplete (1)");
+  await app.waitFor("12/29 · 5.5 h");
 
   // Verify pixel-exact vertical grid line alignment across all 5 weeks (Tuesday column: Dec 1, 8, 15, 22, 29)
   const tueIds = [
@@ -633,4 +634,128 @@ test("resizable panels allow freely dragging dividers to resize sidebar and dail
   await app.waitFor("Work");
   expect(app.count("label:Resize panels")).toBe(2);
   expect(Math.abs(app.layout("id:desktop-daily-rail")!.width - railKept)).toBeLessThanOrEqual(2);
+});
+
+test("board columns follow Todo -> In progress -> Done order with bottom quick-add, card created time, and Bug/Feature labels", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
+
+  await app.waitFor("id:board-column-todo");
+  await app.waitFor("id:board-column-in_progress");
+  await app.waitFor("id:board-column-done");
+
+  // 1. Column order: Todo < In progress < Done
+  const todoCol = app.layout("id:board-column-todo")!;
+  const inProgCol = app.layout("id:board-column-in_progress")!;
+  const doneCol = app.layout("id:board-column-done")!;
+  expect(todoCol.x).toBeLessThan(inProgCol.x);
+  expect(inProgCol.x).toBeLessThan(doneCol.x);
+
+  // 2. Card footer displays creation timestamp
+  await app.waitFor("id:board-card-created-PAY-42");
+  expect(app.texts("id:board-card-created-PAY-42")[0]).toContain("12/01");
+
+  // 3. Bottom icon-only '+' button on each column has no visible label text and opens Issue Composer pre-set to that status
+  expect(app.texts()).not.toContain("Add issue");
+  expect(app.texts("id:board-column-add-todo").join("").trim()).toBe("");
+  expect(app.texts("id:board-column-add-in_progress").join("").trim()).toBe("");
+  await app.press("id:board-column-add-in_progress");
+  await app.waitFor("id:issue-composer-dialog");
+  await app.waitFor("id:composer-label-Bug");
+  await app.waitFor("id:composer-label-Feature");
+
+  // Toggle Bug label, create custom label "Urgent", and submit issue
+  await app.press("id:composer-label-Bug");
+  await app.press("id:composer-add-label-btn");
+  await app.type("id:composer-new-label-input", "Perf");
+  await app.press("id:composer-create-label-btn");
+  await app.waitFor("id:composer-label-Perf");
+
+  await app.type("id:issue-title-input", "Optimize board column rendering");
+  await app.press("id:issue-submit-btn");
+  await app.waitFor("Optimize board column rendering");
+  await app.waitFor("Perf");
+
+  // 4. Newly created issue opens directly in Issue Detail; create + attach a new label from the Labels row
+  await app.waitFor("id:detail-labels-menu");
+  await app.press("id:detail-labels-menu");
+  await app.waitFor("New label…");
+  await app.press("New label…");
+  await app.type("id:detail-new-label-input", "Docs");
+  await app.press("id:detail-create-label-btn");
+  await app.waitFor("Docs");
+});
+
+test("ideas module supports N quick-capture, inline capture with title/body/checklist/images, checklist toggling, and converting to an issue", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+  });
+  await app.waitFor("Work");
+
+  // Mock image picker with a minimal 1x1 PNG file
+  const tinyPng = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+    0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+  ]);
+  app.onPick(() => [
+    { name: "whiteboard.png", type: "image/png", data: tinyPng },
+  ]);
+
+  // 1. Press 'n' from Work view to summon Quick Capture Idea dialog
+  await app.keyboard.press("n");
+  await app.waitFor("id:idea-composer-dialog");
+  await app.type("id:idea-modal-title-input", "Optimize search indexing");
+  await app.type("id:idea-modal-content-input", "Debounce query and cache recent project matches.");
+  await app.press("id:idea-modal-toggle-checklist");
+  await app.type("id:idea-modal-checklist-input", "Profile cold query latency");
+  await app.press("id:idea-modal-checklist-add-btn");
+  await app.press("id:idea-modal-pick-images");
+  await app.waitFor("id:idea-modal-images-strip");
+  await app.press("id:idea-modal-submit-btn");
+  await app.waitFor("Idea captured");
+
+  // 2. Navigate to Ideas from sidebar (shows active count badge)
+  await app.press("id:nav-ideas");
+  await app.waitFor("Optimize search indexing");
+  await app.waitFor("0/1 done");
+
+  // 3. Toggle checklist item directly on the card
+  await app.press("label:Profile cold query latency");
+  await app.waitFor("1/1 done");
+
+  // 4. Open attached image preview dialog and close it
+  await app.press("label:whiteboard.png");
+  await app.waitFor("id:idea-image-preview-dialog");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:idea-image-preview-dialog"));
+
+  // 5. Convert the idea into a formal Issue (prefills title + content + checklist markdown)
+  await app.press("label:Convert to issue");
+  await app.waitFor("id:issue-composer-dialog");
+  expect(app.value("id:issue-title-input")).toBe("Optimize search indexing");
+  expect(app.value("id:issue-desc-input")).toContain("- [x] Profile cold query latency");
+  await app.press("id:issue-submit-btn");
+  await app.waitFor("PAY-48");
+  await app.waitFor("Optimize search indexing");
+
+  // 6. Return to Ideas -> Converted tab shows linked PAY-48 badge
+  await app.press("id:nav-ideas");
+  await app.press("text:Converted 1");
+  await app.waitFor("id:idea-linked-issue-PAY-48");
+
+  // 7. Capture another idea using the inline capture box on the Ideas page
+  await app.press("text:Inbox");
+  await app.type("id:idea-inline-title-input", "Inline spark note");
+  await app.type("id:idea-inline-content-input", "Check mobile dark mode borders");
+  await app.press("id:idea-inline-submit-btn");
+  await app.waitFor("Inline spark note");
 });

@@ -13,14 +13,20 @@ import {
 } from "nsh/desktop";
 import type { IssueRecord } from "dayfold-native";
 import {
+  BOARD_STATUS_ORDER,
+  currentLabelFilter,
   currentObjectId,
   currentPage,
   currentPriorityFilter,
   currentWorkScope,
   cycleById,
   formatHours,
+  formatIssueCreatedAt,
   isBoardMode,
   isGroupCollapsed,
+  labelById,
+  labels,
+  labelsForIssue,
   moveIssueCommand,
   nudgeIssueOrder,
   openIssueDetail,
@@ -28,6 +34,7 @@ import {
   openNewLogModal,
   priorityLabel,
   projectById,
+  setLabelFilter,
   setPriorityFilter,
   setWorkScope,
   shiftIssueStatus,
@@ -48,6 +55,7 @@ import {
   DragPreviewCard,
   DropdownItem,
   DropdownMenu,
+  DropdownSeparator,
   DropInsertionLine,
   EmptyColumnDropZone,
   EmptyState,
@@ -55,6 +63,7 @@ import {
   IconButton,
   InteractiveRow,
   isMobileUI,
+  LabelChip,
   PriorityBars,
   ProjectDot,
   SegmentedControl,
@@ -255,6 +264,7 @@ function IssueListRow(props: {
 }) {
   const proj = () => projectById(props.issue.projectId);
   const loggedMinutes = () => totalMinutesForIssue(props.issue.id);
+  const issueLabels = () => labelsForIssue(props.issue);
   const isDone = () => props.issue.status === "done";
 
   return (
@@ -299,7 +309,7 @@ function IssueListRow(props: {
           >
             {props.issue.title}
           </Text>
-          <View class="flex-row items-center gap-3">
+          <View class="flex-row flex-wrap items-center gap-2">
             <Text class="font-mono text-xs text-muted-foreground">
               {props.issue.identifier}
             </Text>
@@ -311,6 +321,15 @@ function IssueListRow(props: {
                 </View>
               )}
             </If>
+            <Each of={issueLabels()} key={(l) => l.id}>
+              {(lbl) => (
+                <LabelChip
+                  name={lbl().name}
+                  colorIndex={lbl().colorIndex}
+                  compact
+                />
+              )}
+            </Each>
           </View>
         </View>
       </InteractiveRow>
@@ -353,6 +372,8 @@ function IssueBoardCard(props: {
 }) {
   const proj = () => projectById(props.issue.projectId);
   const loggedMinutes = () => totalMinutesForIssue(props.issue.id);
+  const issueLabels = () => labelsForIssue(props.issue);
+  const createdLabel = () => formatIssueCreatedAt(props.issue.createdAt);
 
   return (
     <DragCardSurface
@@ -408,12 +429,29 @@ function IssueBoardCard(props: {
             </If>
           </View>
         </View>
+
+        <If when={issueLabels().length > 0}>
+          <View class="flex-row flex-wrap items-center gap-1">
+            <Each of={issueLabels()} key={(l) => l.id}>
+              {(lbl) => (
+                <LabelChip
+                  name={lbl().name}
+                  colorIndex={lbl().colorIndex}
+                  compact
+                />
+              )}
+            </Each>
+          </View>
+        </If>
       </InteractiveRow>
 
       <View class="flex-row items-center justify-between border-t border-border-subtle px-2 py-1">
-        <View class="pl-1 opacity-40 group-hover:opacity-100">
-          <Icon name="grip-vertical" size="xs" tone="tertiary" />
-        </View>
+        <Text
+          testID={`board-card-created-${props.issue.identifier}`}
+          class="pl-1 text-xs text-muted-foreground tabular-nums"
+        >
+          {createdLabel()}
+        </Text>
         <Button
           variant="ghost"
           size="xs"
@@ -632,14 +670,19 @@ export function WorkView() {
                 variant="ghost"
                 size="sm"
                 icon="list-filter"
-                selected={currentPriorityFilter() > 0}
-                label={
-                  currentPriorityFilter() > 0
-                    ? priorityLabel(currentPriorityFilter())
-                    : isMobileUI()
-                      ? undefined
-                      : t("work.filter")
-                }
+                selected={currentPriorityFilter() > 0 || Boolean(currentLabelFilter())}
+                label={(() => {
+                  const parts: string[] = [];
+                  if (currentPriorityFilter() > 0) {
+                    parts.push(priorityLabel(currentPriorityFilter()));
+                  }
+                  const activeLbl = labelById(currentLabelFilter());
+                  if (activeLbl) {
+                    parts.push(activeLbl.name);
+                  }
+                  if (parts.length > 0) return parts.join(" · ");
+                  return isMobileUI() ? undefined : t("work.filter");
+                })()}
                 accessibilityLabel={t("work.filterAria")}
               />
             }
@@ -664,6 +707,29 @@ export function WorkView() {
               checked={currentPriorityFilter() === 1}
               onSelect={() => setPriorityFilter(1)}
             />
+            <If when={labels().length > 0}>
+              <>
+                <DropdownSeparator />
+                <DropdownItem
+                  label={t("label.all")}
+                  checked={!currentLabelFilter()}
+                  onSelect={() => setLabelFilter("")}
+                />
+                <Each of={labels()} key={(l) => l.id}>
+                  {(lbl) => (
+                    <DropdownItem
+                      label={lbl().name}
+                      checked={currentLabelFilter() === lbl().id}
+                      onSelect={() =>
+                        setLabelFilter(
+                          currentLabelFilter() === lbl().id ? "" : lbl().id,
+                        )
+                      }
+                    />
+                  )}
+                </Each>
+              </>
+            </If>
           </DropdownMenu>
 
           <If when={!isMobileUI()}>
@@ -691,12 +757,15 @@ export function WorkView() {
             icon="list-todo"
             title={t("work.emptyTitle")}
             action={
-              currentPriorityFilter() > 0 ? (
+              currentPriorityFilter() > 0 || Boolean(currentLabelFilter()) ? (
                 <Button
                   variant="outline"
                   size="sm"
                   label={t("work.clearFilter")}
-                  onPress={() => setPriorityFilter(0)}
+                  onPress={() => {
+                    setPriorityFilter(0);
+                    setLabelFilter("");
+                  }}
                 />
               ) : (
                 <Button
@@ -809,9 +878,9 @@ export function WorkView() {
             </View>
           }
         >
-          {/* 3-Column Desktop Kanban Board (px-5 + p-1 column padding = exact px-6 spine) */}
+          {/* 3-Column Desktop Kanban Board: Todo -> In progress -> Done */}
           <View class="flex-row items-stretch gap-1 px-5">
-            <Each of={[...STATUS_ORDER]} key={(s) => s}>
+            <Each of={[...BOARD_STATUS_ORDER]} key={(s) => s}>
               {(statusKey) => {
                 const groupRows = () =>
                   items().filter((i) => i.status === statusKey());
@@ -837,14 +906,6 @@ export function WorkView() {
                           {String(groupRows().length)}
                         </Text>
                       </View>
-                      <IconButton
-                        icon="plus"
-                        size="xs"
-                        accessibilityLabel={t("work.newInStatus", {
-                          status: statusLabel(statusKey()),
-                        })}
-                        onPress={() => openNewIssueModal(statusKey())}
-                      />
                     </View>
 
                     <If
@@ -885,6 +946,21 @@ export function WorkView() {
                         </If>
                       </View>
                     </If>
+
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon="plus"
+                      accessibilityLabel={t("work.newInStatus", {
+                        status: statusLabel(statusKey()),
+                      })}
+                      tooltip={t("work.newInStatus", {
+                        status: statusLabel(statusKey()),
+                      })}
+                      testID={`board-column-add-${statusKey()}`}
+                      class="w-full justify-center"
+                      onPress={() => openNewIssueModal(statusKey())}
+                    />
                   </BoardColumnSurface>
                 );
               }}

@@ -10,8 +10,9 @@ use nsh_core::prelude::*;
 
 use crate::db::Database;
 pub use crate::models::{
-    CycleInput, CycleRecord, ExportHistoryRecord, ExportRowPreview, IssueInput, IssueRecord,
-    LabelRecord, LogValidation, MonthPreview, MonthSheetSummary, ProjectInput, ProjectRecord,
+    CycleInput, CycleRecord, ExportHistoryRecord, ExportRowPreview, IdeaChecklistItem,
+    IdeaImageAttachment, IdeaInput, IdeaRecord, IssueInput, IssueRecord, LabelRecord,
+    LogValidation, MonthPreview, MonthSheetSummary, ProjectInput, ProjectRecord,
     ResourceAllocation, SyncMergeReport, TemplateCatalogProject, TemplateSummary, WorkLogInput,
     WorkLogRecord, WorkspaceSnapshot,
 };
@@ -139,6 +140,56 @@ impl DayfoldStore {
     /// Soft-deletes an issue and its associated work logs.
     pub fn delete_issue(&mut self, id: String) -> Result<bool, String> {
         self.db.delete_issue(&id)
+    }
+
+    /// Creates or updates a quick work idea / spark (with optional title, body, checklist, and images).
+    pub fn save_idea(&mut self, input: IdeaInput) -> Result<IdeaRecord, String> {
+        self.db.save_idea(input)
+    }
+
+    /// Toggles a single checklist item inside an idea and returns the updated record.
+    pub fn toggle_idea_checklist_item(
+        &mut self,
+        idea_id: String,
+        item_id: String,
+    ) -> Result<IdeaRecord, String> {
+        self.db.toggle_idea_checklist_item(&idea_id, &item_id)
+    }
+
+    /// Updates an idea's lifecycle status (`"active"`, `"converted"`, `"archived"`) and optional linked issue ID.
+    pub fn set_idea_status(
+        &mut self,
+        id: String,
+        status: String,
+        linked_issue_id: Option<String>,
+    ) -> Result<IdeaRecord, String> {
+        self.db
+            .set_idea_status(&id, &status, linked_issue_id.as_deref())
+    }
+
+    /// Pins or unpins an idea at the top of the ideas stream.
+    pub fn set_idea_pinned(&mut self, id: String, pinned: bool) -> Result<IdeaRecord, String> {
+        self.db.set_idea_pinned(&id, pinned)
+    }
+
+    /// Soft-deletes an idea with a sync tombstone.
+    pub fn delete_idea(&mut self, id: String) -> Result<bool, String> {
+        self.db.delete_idea(&id)
+    }
+
+    /// Creates or updates a reusable issue label (`Bug`, `Feature`, or custom).
+    pub fn save_label(
+        &mut self,
+        id: Option<String>,
+        name: String,
+        color_index: i32,
+    ) -> Result<LabelRecord, String> {
+        self.db.save_label(id, name, color_index)
+    }
+
+    /// Soft-deletes a label and detaches it from issues.
+    pub fn delete_label(&mut self, id: String) -> Result<bool, String> {
+        self.db.delete_label(&id)
     }
 
     /// Creates or updates a work log entry (`duration_minutes` stored as integer minutes).
@@ -459,13 +510,30 @@ mod tests {
 
         let mut dev_a = DayfoldStore::new(Some(dir_a.to_string_lossy().to_string())).unwrap();
         let mut dev_b = DayfoldStore::new(Some(dir_b.to_string_lossy().to_string())).unwrap();
-        dev_b.clear_workspace_data().unwrap();
 
-        // Initial seed sync A -> B
+        // Create a fresh project & issue on Device A, then sync A -> B
+        let custom_proj = dev_a
+            .save_project(ProjectInput {
+                id: None,
+                name: "Sync Alpha".to_string(),
+                code: Some("ALP".to_string()),
+                icon: None,
+                color_index: Some(1),
+                color_hex: None,
+                default_resource_code: String::new(),
+                default_system: None,
+                budget_minutes: None,
+            })
+            .unwrap();
         let payload_a0 = dev_a.export_sync_payload_json().unwrap();
         let rep_b0 = dev_b.merge_sync_payload_json(payload_a0).unwrap();
-        assert!(rep_b0.applied_projects >= 3);
-        assert!(rep_b0.applied_issues >= 10);
+        assert!(rep_b0.applied_projects >= 1);
+        assert!(dev_b
+            .snapshot()
+            .unwrap()
+            .projects
+            .iter()
+            .any(|p| p.id == custom_proj.id));
 
         // Concurrent edits on A and B
         let snap_a = dev_a.snapshot().unwrap();
@@ -585,6 +653,48 @@ mod tests {
         assert_eq!(cleaned.issues.len(), 15);
         assert_eq!(cleaned.logs.len(), 43);
         assert!(cleaned.projects.iter().any(|p| p.name == "MBK问题修复"));
+
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn clear_workspace_data_writes_tombstones_that_prevent_sync_resurrection() {
+        let dir_a = temp_test_dir("clear_tombstone_a");
+        let dir_b = temp_test_dir("clear_tombstone_b");
+
+        let mut dev_a = DayfoldStore::new(Some(dir_a.to_string_lossy().to_string())).unwrap();
+        let mut dev_b = DayfoldStore::new(Some(dir_b.to_string_lossy().to_string())).unwrap();
+
+        // Stale remote snapshot captured before Device B cleared its workspace
+        let stale_remote = dev_a.export_sync_payload_json().unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        // Clear workspace on Device B -> should keep Bug & Feature default labels, 0 projects/issues/logs
+        let cleared = dev_b.clear_workspace_data().unwrap();
+        assert!(cleared.projects.is_empty());
+        assert!(cleared.cycles.is_empty());
+        assert!(cleared.issues.is_empty());
+        assert!(cleared.logs.is_empty());
+        assert!(cleared.labels.iter().any(|l| l.name == "Bug"));
+        assert!(cleared.labels.iter().any(|l| l.name == "Feature"));
+
+        // Merging the stale remote snapshot MUST NOT resurrect any cleared test records!
+        dev_b.merge_sync_payload_json(stale_remote).unwrap();
+        let after_merge = dev_b.snapshot().unwrap();
+        assert!(after_merge.projects.is_empty());
+        assert!(after_merge.cycles.is_empty());
+        assert!(after_merge.issues.is_empty());
+        assert!(after_merge.logs.is_empty());
+
+        // Pushing Device B's tombstones to Device A also clears Device A cleanly
+        let tombstones = dev_b.export_sync_payload_json().unwrap();
+        dev_a.merge_sync_payload_json(tombstones).unwrap();
+        let snap_a = dev_a.snapshot().unwrap();
+        assert!(snap_a.projects.is_empty());
+        assert!(snap_a.issues.is_empty());
+        assert!(snap_a.logs.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir_a);
         let _ = std::fs::remove_dir_all(&dir_b);
@@ -819,5 +929,89 @@ mod tests {
         assert_eq!(persisted_in_prog[0], "FIN-15");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn idea_crud_checklist_images_and_sync_work() {
+        let dir_a = std::env::temp_dir().join(format!("dayfold_idea_a_{}", uuid::Uuid::new_v4()));
+        let dir_b = std::env::temp_dir().join(format!("dayfold_idea_b_{}", uuid::Uuid::new_v4()));
+        let mut store_a = DayfoldStore::new(Some(dir_a.to_string_lossy().to_string())).unwrap();
+        let mut store_b = DayfoldStore::new(Some(dir_b.to_string_lossy().to_string())).unwrap();
+
+        let snap = store_a.snapshot().unwrap();
+        let proj_id = snap.projects[0].id.clone();
+
+        let saved = store_a
+            .save_idea(IdeaInput {
+                id: None,
+                title: "优化本地同步体积".to_string(),
+                content: "图片压缩到 1280px 以内，避免大文件拖慢同步".to_string(),
+                project_id: Some(proj_id.clone()),
+                label_ids: Some(vec!["default-label-feature".to_string()]),
+                checklist: Some(vec![
+                    IdeaChecklistItem {
+                        id: "chk-1".to_string(),
+                        text: "验证 Picker 压缩参数".to_string(),
+                        checked: false,
+                    },
+                    IdeaChecklistItem {
+                        id: "chk-2".to_string(),
+                        text: "补充多端合并测试".to_string(),
+                        checked: true,
+                    },
+                ]),
+                images: Some(vec![IdeaImageAttachment {
+                    id: "img-1".to_string(),
+                    name: "sketch.png".to_string(),
+                    mime_type: "image/png".to_string(),
+                    data_url: "data:image/png;base64,iVBORw0KGgo=".to_string(),
+                }]),
+                status: None,
+                is_pinned: Some(true),
+                linked_issue_id: None,
+            })
+            .unwrap();
+
+        assert_eq!(saved.title, "优化本地同步体积");
+        assert!(saved.is_pinned);
+        assert_eq!(saved.checklist.len(), 2);
+        assert_eq!(saved.images.len(), 1);
+
+        let toggled = store_a
+            .toggle_idea_checklist_item(saved.id.clone(), "chk-1".to_string())
+            .unwrap();
+        assert!(toggled.checklist[0].checked);
+
+        let converted = store_a
+            .set_idea_status(
+                saved.id.clone(),
+                "converted".to_string(),
+                Some(snap.issues[0].id.clone()),
+            )
+            .unwrap();
+        assert_eq!(converted.status, "converted");
+        assert_eq!(
+            converted.linked_issue_id.as_deref(),
+            Some(snap.issues[0].id.as_str())
+        );
+
+        let payload = store_a.export_sync_payload_json().unwrap();
+        let report = store_b.merge_sync_payload_json(payload).unwrap();
+        assert_eq!(report.applied_ideas, 1);
+
+        let snap_b = store_b.snapshot().unwrap();
+        assert_eq!(snap_b.ideas.len(), 1);
+        assert_eq!(snap_b.ideas[0].title, "优化本地同步体积");
+        assert_eq!(snap_b.ideas[0].checklist[0].checked, true);
+        assert_eq!(snap_b.ideas[0].images[0].name, "sketch.png");
+
+        // Soft delete propagates tombstone across sync.
+        assert!(store_a.delete_idea(saved.id.clone()).unwrap());
+        let payload_del = store_a.export_sync_payload_json().unwrap();
+        store_b.merge_sync_payload_json(payload_del).unwrap();
+        assert!(store_b.snapshot().unwrap().ideas.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 }

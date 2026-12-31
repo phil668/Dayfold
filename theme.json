@@ -50,6 +50,9 @@
       "surface-hover": "#eef0f7",
       "surface-active": "#e4e7f2",
       "surface-selected": "#e3e6f4",
+      "segment-track": "#eceef4",
+      "segment-hover": "#e0e3ee",
+      "segment-active": "#ffffff",
 
       "text-secondary": "#4b505f",
       "text-tertiary": "#727686",
@@ -156,6 +159,9 @@
       "surface-hover": "#282a33",
       "surface-active": "#323540",
       "surface-selected": "#30323c",
+      "segment-track": "#14151a",
+      "segment-hover": "#262934",
+      "segment-active": "#343744",
 
       "text-secondary": "#bfc0cd",
       "text-tertiary": "#878b99",

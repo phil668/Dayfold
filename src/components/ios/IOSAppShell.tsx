@@ -19,6 +19,7 @@ import {
 } from "nsh/base";
 import {
   activeCycle,
+  activeIdeasCount,
   currentPriorityFilter,
   cycleById,
   deleteIssueCommand,
@@ -28,6 +29,7 @@ import {
   openCommandPalette,
   openCycleModal,
   openEditIssueModal,
+  openNewIdeaModal,
   openNewIssueModal,
   openNewLogModal,
   openPreviewModal,
@@ -56,6 +58,11 @@ import { impactHaptic, isTabletLayout, selectionHaptic } from "../../ui/platform
 import { IOSGroupedRow, IOSGroupedSection, IOS_SYMBOLS } from "../../ui/ios";
 import { IOSCollectionDetailView, IOSCyclesView, IOSProjectsView } from "./IOSCollectionsView";
 import { IOSDailyDetailSheet } from "./IOSDailySummary";
+import {
+  IOSIdeaComposerSheet,
+  IOSIdeaImagePreviewSheet,
+} from "./IOSIdeaComposerSheet";
+import { IOSIdeasView } from "./IOSIdeasView";
 import { IOSIssueComposerSheet } from "./IOSIssueComposerSheet";
 import { IOSIssueDetailView } from "./IOSIssueDetailView";
 import { IOSLogComposerSheet } from "./IOSLogComposerSheet";
@@ -66,10 +73,11 @@ import { IOSSettingsSubpage, IOSSettingsView } from "./IOSSettingsView";
 import { IOSPreviewExportSheet, IOSTemplateInspectorSheet } from "./IOSTimesheetSheets";
 import { IOSWorkView } from "./IOSWorkView";
 
-export type IOSTabKey = "work" | "projects" | "cycles" | "month";
+export type IOSTabKey = "work" | "ideas" | "projects" | "cycles" | "month";
 
 export type IOSRoute =
   | { kind: "work" }
+  | { kind: "ideas" }
   | { kind: "projects" }
   | { kind: "cycles" }
   | { kind: "month" }
@@ -85,11 +93,13 @@ export type IOSRoute =
 const activeTab = signal<IOSTabKey>("work");
 const mountedTabs = signal<Record<IOSTabKey, boolean>>({
   work: true,
+  ideas: false,
   projects: false,
   cycles: false,
   month: false,
 });
 const workNav = createNavStack<IOSRoute>([{ kind: "work" }]);
+const ideasNav = createNavStack<IOSRoute>([{ kind: "ideas" }]);
 const projectsNav = createNavStack<IOSRoute>([{ kind: "projects" }]);
 const cyclesNav = createNavStack<IOSRoute>([{ kind: "cycles" }]);
 const monthNav = createNavStack<IOSRoute>([{ kind: "month" }]);
@@ -118,6 +128,7 @@ function dismissPortraitSidebarIfNeeded() {
 }
 
 function stackForTab(tab: IOSTabKey): NavStackState<IOSRoute> {
+  if (tab === "ideas") return ideasNav;
   if (tab === "projects") return projectsNav;
   if (tab === "cycles") return cyclesNav;
   if (tab === "month") return monthNav;
@@ -227,6 +238,30 @@ function renderIOSRoute(route: IOSRoute, nav: NavStackState<IOSRoute>) {
         ios={{ headerRightItems: rightItems() }}
       >
         <IOSWorkView />
+      </NavPage>
+    );
+  }
+
+  if (route.kind === "ideas") {
+    const rightItems = (): HeaderItem[] => [
+      {
+        key: "ideas-new",
+        symbol: IOS_SYMBOLS.add,
+        label: t("ideas.new"),
+        onPress: openNewIdeaModal,
+      },
+    ];
+
+    return (
+      <NavPage
+        title={t("nav.ideas")}
+        headerLargeTitle
+        headerShadowVisible={false}
+        headerStyle={{ tintColor: headerTint() }}
+        statusBar={{ foreground: statusBarForeground() }}
+        ios={{ headerRightItems: rightItems() }}
+      >
+        <IOSIdeasView />
       </NavPage>
     );
   }
@@ -537,6 +572,18 @@ function IPadSidebarView() {
           onPress={() => selectDestination("work")}
         />
         <IOSGroupedRow
+          label={t("nav.ideas")}
+          leading={<Icon name="lightbulb" size="md" tone={curTab() === "ideas" ? "action" : "muted"} />}
+          trailing={
+            activeIdeasCount() > 0 ? (
+              <Badge label={String(activeIdeasCount())} tone="neutral" />
+            ) : undefined
+          }
+          checked={curTab() === "ideas" && activeIdeasCount() === 0}
+          separator
+          onPress={() => selectDestination("ideas")}
+        />
+        <IOSGroupedRow
           label={t("nav.projects")}
           leading={<Icon name="layers" size="md" tone={curTab() === "projects" ? "action" : "muted"} />}
           checked={curTab() === "projects"}
@@ -673,7 +720,7 @@ export function IOSAppShell() {
       openCommandPalette();
     },
     onIssueDeleted: (issueId) => {
-      for (const st of [workNav, projectsNav, cyclesNav, monthNav, padDetailNav]) {
+      for (const st of [workNav, ideasNav, projectsNav, cyclesNav, monthNav, padDetailNav]) {
         const filtered = st
           .routes()
           .filter((r) => !(r.kind === "issue" && r.issueId === issueId));
@@ -683,7 +730,7 @@ export function IOSAppShell() {
       }
     },
     onProjectDeleted: (projectId) => {
-      for (const st of [workNav, projectsNav, cyclesNav, monthNav, padDetailNav]) {
+      for (const st of [workNav, ideasNav, projectsNav, cyclesNav, monthNav, padDetailNav]) {
         const filtered = st
           .routes()
           .filter((r) => !(r.kind === "project" && r.projectId === projectId));
@@ -769,6 +816,25 @@ export function IOSAppShell() {
               </NavStack>
             </View>
 
+            <If when={mountedTabs().ideas}>
+              <View
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  zIndex: activeTab() === "ideas" ? 2 : 1,
+                  visibility: activeTab() === "ideas" ? "visible" : "hidden",
+                  pointerEvents: activeTab() === "ideas" ? "auto" : "none",
+                }}
+              >
+                <NavStack state={ideasNav} testID="ios-nav-ideas" class="flex-1">
+                  {(route) => renderIOSRoute(route, ideasNav)}
+                </NavStack>
+              </View>
+            </If>
+
             <If when={mountedTabs().projects}>
               <View
                 style={{
@@ -838,6 +904,13 @@ export function IOSAppShell() {
                 symbol: IOS_SYMBOLS.tabWork,
               },
               {
+                key: "ideas",
+                label: t("nav.ideas"),
+                icon: "lightbulb",
+                symbol: IOS_SYMBOLS.tabIdeas,
+                selectedSymbol: IOS_SYMBOLS.tabIdeasSelected,
+              },
+              {
                 key: "projects",
                 label: t("nav.projects"),
                 icon: "layers",
@@ -865,6 +938,8 @@ export function IOSAppShell() {
       {/* Native iOS Modal Sheets (pageSheet on iPhone, formSheet on iPad) */}
       <IOSLogComposerSheet />
       <IOSIssueComposerSheet />
+      <IOSIdeaComposerSheet />
+      <IOSIdeaImagePreviewSheet />
       <IOSProjectSheet />
       <IOSCycleSheet />
       <IOSDailyDetailSheet />

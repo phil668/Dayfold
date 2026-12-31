@@ -17,6 +17,7 @@ import {
   openCommandPalette,
   openCycleModal,
   openEditIssueModal,
+  openNewIdeaModal,
   openNewIssueModal,
   openPreviewModal,
   openProjectModal,
@@ -37,8 +38,12 @@ import {
 } from "../ui";
 import type { MessageKey } from "../i18n";
 
-const PAGE_TITLE_KEYS: Record<"work" | "projects" | "cycles" | "month", MessageKey> = {
+const PAGE_TITLE_KEYS: Record<
+  "work" | "ideas" | "projects" | "cycles" | "month",
+  MessageKey
+> = {
   work: "nav.work",
+  ideas: "nav.ideas",
   projects: "nav.projects",
   cycles: "nav.cycles",
   month: "nav.month",
@@ -243,6 +248,32 @@ export function TopBar() {
             inTitleBar
             onPress={openPreviewModal}
           />
+        </If>
+
+        <If when={!issue() && page() === "ideas"}>
+          <If
+            when={isMobileUI()}
+            else={
+              <Button
+                variant="outline"
+                size="sm"
+                icon="plus"
+                label={t("ideas.new")}
+                accessibilityLabel={t("ideas.new")}
+                testID="topbar-new-idea"
+                inTitleBar
+                onPress={openNewIdeaModal}
+              />
+            }
+          >
+            <IconButton
+              icon="plus"
+              tone="action"
+              accessibilityLabel={t("ideas.new")}
+              testID="topbar-new-idea"
+              onPress={openNewIdeaModal}
+            />
+          </If>
         </If>
 
         <If when={!issue() && page() === "projects"}>

@@ -10,6 +10,7 @@ import {
   deleteIssueCommand,
   issueById,
   issueComposer,
+  labels,
   priorityLabel,
   projectById,
   projects,
@@ -39,12 +40,15 @@ function IOSIssueComposerContent(props: {
 }) {
   const state = issueComposer();
   const existing = state.editingId ? issueById(state.editingId) : undefined;
+  const prefill = !existing ? state.prefill ?? null : null;
 
   const initialProjectId =
     existing?.projectId ??
-    (currentPage() === "project" && currentObjectId()
-      ? currentObjectId()!
-      : projects()[0]?.id ?? "");
+    (prefill?.projectId && projectById(prefill.projectId)
+      ? prefill.projectId
+      : currentPage() === "project" && currentObjectId()
+        ? currentObjectId()!
+        : projects()[0]?.id ?? "");
 
   const initialCycleId =
     existing !== undefined
@@ -55,8 +59,8 @@ function IOSIssueComposerContent(props: {
           ? "__backlog__"
           : activeCycle()?.id ?? "__backlog__";
 
-  const initialTitle = existing?.title ?? "";
-  const initialDesc = existing?.description ?? "";
+  const initialTitle = existing?.title ?? prefill?.title ?? "";
+  const initialDesc = existing?.description ?? prefill?.description ?? "";
 
   const projectId = signal<string>(initialProjectId);
   const title = signal<string>(initialTitle);
@@ -64,6 +68,9 @@ function IOSIssueComposerContent(props: {
   const status = signal<string>(existing?.status ?? state.defaultStatus ?? "todo");
   const priority = signal<number>(existing?.priority ?? 2);
   const cycleId = signal<string>(initialCycleId);
+  const selectedLabelIds = signal<string[]>([
+    ...(existing?.labelIds ?? prefill?.labelIds ?? []),
+  ]);
   const error = signal<string | null>(null);
   const submitting = signal<boolean>(false);
 
@@ -102,7 +109,7 @@ function IOSIssueComposerContent(props: {
         cycleId: cycleId() === "__backlog__" ? null : cycleId(),
         status: status(),
         priority: priority(),
-        labelIds: existing?.labelIds ?? null,
+        labelIds: selectedLabelIds(),
       });
       notifyHaptic("success");
     } catch (err) {
@@ -147,6 +154,33 @@ function IOSIssueComposerContent(props: {
       selectionHaptic();
       priority.set(Number(chosen) || 2);
     }
+  };
+
+  const pickLabel = async () => {
+    if (labels().length === 0) return;
+    const chosen = await showIOSActionSheet({
+      title: t("issue.propLabels"),
+      cancelLabel: t("common.cancel"),
+      items: labels().map((l) => ({
+        id: l.id,
+        label: selectedLabelIds().includes(l.id) ? `${l.name} ✓` : l.name,
+      })),
+    });
+    if (chosen) {
+      selectionHaptic();
+      selectedLabelIds.update((prev) =>
+        prev.includes(chosen)
+          ? prev.filter((id) => id !== chosen)
+          : [...prev, chosen],
+      );
+    }
+  };
+
+  const selectedLabelsText = () => {
+    const names = selectedLabelIds()
+      .map((id) => labels().find((l) => l.id === id)?.name)
+      .filter((n): n is string => Boolean(n));
+    return names.length > 0 ? names.join(", ") : t("issue.labelsEmpty");
   };
 
   const handleDelete = async () => {
@@ -260,7 +294,18 @@ function IOSIssueComposerContent(props: {
           value={selectedCycle()?.name ?? t("work.scopeBacklog")}
           leading={<Icon name="repeat-2" size="sm" tone="muted" />}
           chevron
+          separator
           onPress={() => cyclePickerOpen.set(true)}
+        />
+
+        <IOSGroupedRow
+          label={t("issue.propLabels")}
+          value={selectedLabelsText()}
+          leading={<Icon name="tag" size="sm" tone="muted" />}
+          chevron
+          onPress={() => {
+            void pickLabel();
+          }}
         />
       </IOSGroupedSection>
 

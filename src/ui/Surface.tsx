@@ -1,6 +1,6 @@
 import { Text, View, type JSX } from "nsh";
 import { Button as BaseButton, Tooltip as BaseTooltip } from "nsh/base";
-import { Icon, resolveProjectColor, type IconName, type IconTone } from "./Icon";
+import { Icon, resolveLabelColor, resolveProjectColor, type IconName, type IconTone } from "./Icon";
 import { colorMotion, focusRing } from "./motion";
 import { isMobileUI } from "./platform";
 
@@ -45,6 +45,42 @@ export function Badge(props: { label: string; tone?: BadgeTone; mono?: boolean }
       >
         {props.label}
       </Text>
+    </View>
+  );
+}
+
+/** Compact Linear-style issue label pill (`Bug`, `Feature`, or custom) with colored dot. */
+export function LabelChip(props: {
+  name: string;
+  colorIndex: number;
+  compact?: boolean;
+  onRemove?: () => void;
+  testID?: string;
+}) {
+  const dotColor = () => resolveLabelColor(props.colorIndex);
+  return (
+    <View
+      testID={props.testID}
+      class={`self-start flex-row items-center gap-1 rounded-(--radius-full) border border-border-subtle bg-surface-subtle ${
+        props.compact ? "px-1.5 py-0.5" : "px-2 py-0.5"
+      }`}
+    >
+      <View
+        class="size-1.5 rounded-(--radius-full) shrink-0"
+        style={{ backgroundColor: dotColor() }}
+      />
+      <Text class="text-xs leading-4 font-medium text-text-secondary">
+        {props.name}
+      </Text>
+      <If when={props.onRemove !== undefined}>
+        <BaseButton
+          accessibilityLabel={`Remove ${props.name}`}
+          onPress={props.onRemove}
+          class={`ml-0.5 size-4 items-center justify-center rounded-(--radius-full) hover:bg-surface-hover ${colorMotion}`}
+        >
+          <Icon name="close" size="xs" tone="muted" />
+        </BaseButton>
+      </If>
     </View>
   );
 }

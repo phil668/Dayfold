@@ -37,6 +37,8 @@ export interface ButtonProps {
   alignStart?: boolean;
   /** Explicit accessible name when needed. */
   accessibilityLabel?: string;
+  /** Optional desktop tooltip explanation (pass string or `true` to use `accessibilityLabel`). */
+  tooltip?: string | boolean;
   /** Marks button non-draggable inside a desktop hidden title bar. */
   inTitleBar?: boolean;
   /** Stable test identifier. */
@@ -141,12 +143,36 @@ export function Button(props: ButtonProps) {
         ? "text-xs leading-4"
         : "text-sm leading-5";
 
+  const tooltipText = () =>
+    typeof props.tooltip === "string"
+      ? props.tooltip
+      : props.tooltip === true
+        ? props.accessibilityLabel ?? props.label ?? null
+        : null;
+
+  const tooltipNode = () => {
+    const text = tooltipText();
+    if (isMobileUI() || text === null) return undefined;
+    return (
+      <BaseTooltip
+        placement="bottom"
+        offset={6}
+        startingClass="opacity-0 scale-95"
+        endingClass="opacity-0 scale-95"
+        class="rounded-(--radius-sm) bg-tooltip px-2.5 py-1 shadow-md transition-all duration-150 ease-out motion-reduce:transition-none"
+      >
+        <Text class="text-xs leading-4 text-tooltip-foreground">{text}</Text>
+      </BaseTooltip>
+    );
+  };
+
   return (
     <BaseButton
       disabled={props.disabled}
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       testID={props.testID}
       onPress={props.onPress}
+      tooltip={tooltipNode()}
       desktop={props.inTitleBar ? { windowDrag: false } : undefined}
       class={`flex-row items-center ${props.alignStart ? "justify-start" : "justify-center"} ${
         props.fullWidth ? "w-full" : ""

@@ -6,6 +6,8 @@ import {
   formatDayHeading,
   formatHours,
   issueById,
+  labels,
+  labelsForIssue,
   logsForIssue,
   navigateTo,
   openEditLogModal,
@@ -16,6 +18,7 @@ import {
   STATUS_ORDER,
   statusLabel,
   t,
+  toggleIssueLabelQuick,
   totalMinutesForIssue,
   updateIssueCycleQuick,
   updateIssuePriorityQuick,
@@ -85,6 +88,23 @@ export function IOSIssueDetailView(props: IOSIssueDetailViewProps) {
         selectionHaptic();
         updateIssuePriorityQuick(cur.id, next);
       }
+    }
+  };
+
+  const pickLabel = async () => {
+    const cur = issue();
+    if (!cur || labels().length === 0) return;
+    const chosen = await showIOSActionSheet({
+      title: t("issue.propLabels"),
+      cancelLabel: t("common.cancel"),
+      items: labels().map((l) => ({
+        id: l.id,
+        label: cur.labelIds.includes(l.id) ? `${l.name} ✓` : l.name,
+      })),
+    });
+    if (chosen) {
+      selectionHaptic();
+      toggleIssueLabelQuick(cur.id, chosen);
     }
   };
 
@@ -168,6 +188,23 @@ export function IOSIssueDetailView(props: IOSIssueDetailViewProps) {
                   separator
                   onPress={() => {
                     void pickPriority();
+                  }}
+                />
+
+                <IOSGroupedRow
+                  label={t("issue.propLabels")}
+                  value={
+                    labelsForIssue(cur()).length > 0
+                      ? labelsForIssue(cur())
+                          .map((l) => l.name)
+                          .join(", ")
+                      : t("issue.labelsEmpty")
+                  }
+                  leading={<Icon name="tag" size="md" tone="muted" />}
+                  chevron
+                  separator
+                  onPress={() => {
+                    void pickLabel();
                   }}
                 />
 

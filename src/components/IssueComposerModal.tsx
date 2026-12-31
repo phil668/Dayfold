@@ -1,4 +1,5 @@
 import { keymap, signal, Text, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import {
   activeCycle,
   currentObjectId,
@@ -8,23 +9,29 @@ import {
   deleteIssueCommand,
   issueById,
   issueComposer,
+  labels,
   priorityLabel,
   projectById,
   projects,
   saveIssueCommand,
+  saveLabelCommand,
   setIssueComposerOpen,
   statusLabel,
   t,
 } from "../store";
 import {
   Button,
+  colorMotion,
   ComposerInput,
   confirmAction,
   Dialog,
+  focusRing,
   Icon,
   IconButton,
+  Input,
   PriorityBars,
   ProjectDot,
+  resolveLabelColor,
   Select,
   StatusGlyph,
 } from "../ui";
@@ -32,12 +39,15 @@ import {
 function IssueComposerBody() {
   const state = issueComposer();
   const existing = state.editingId ? issueById(state.editingId) : undefined;
+  const prefill = !existing ? state.prefill ?? null : null;
 
   const initialProjectId =
     existing?.projectId ??
-    (currentPage() === "project" && currentObjectId()
-      ? currentObjectId()!
-      : projects()[0]?.id ?? "");
+    (prefill?.projectId && projectById(prefill.projectId)
+      ? prefill.projectId
+      : currentPage() === "project" && currentObjectId()
+        ? currentObjectId()!
+        : projects()[0]?.id ?? "");
 
   const initialCycleId =
     existing !== undefined
@@ -49,14 +59,41 @@ function IssueComposerBody() {
           : activeCycle()?.id ?? "__backlog__";
 
   const projectId = signal<string>(initialProjectId);
-  const title = signal<string>(existing?.title ?? "");
-  const description = signal<string>(existing?.description ?? "");
+  const title = signal<string>(existing?.title ?? prefill?.title ?? "");
+  const description = signal<string>(existing?.description ?? prefill?.description ?? "");
   const status = signal<string>(existing?.status ?? state.defaultStatus ?? "todo");
   const priority = signal<string>(String(existing?.priority ?? 2));
   const cycleId = signal<string>(initialCycleId);
+  const selectedLabelIds = signal<string[]>([
+    ...(existing?.labelIds ?? prefill?.labelIds ?? []),
+  ]);
+  const addingLabel = signal<boolean>(false);
+  const newLabelName = signal<string>("");
   const error = signal<string | null>(null);
 
   const selectedProject = () => projectById(projectId());
+
+  const toggleLabel = (id: string) => {
+    selectedLabelIds.update((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  };
+
+  const commitNewLabel = () => {
+    const trimmed = newLabelName().trim();
+    if (!trimmed) {
+      addingLabel.set(false);
+      return;
+    }
+    const saved = saveLabelCommand(trimmed);
+    if (saved) {
+      selectedLabelIds.update((prev) =>
+        prev.includes(saved.id) ? prev : [...prev, saved.id],
+      );
+      newLabelName.set("");
+      addingLabel.set(false);
+    }
+  };
 
   const submit = () => {
     const trimmed = title().trim();
@@ -77,7 +114,7 @@ function IssueComposerBody() {
         cycleId: cycleId() === "__backlog__" ? null : cycleId(),
         status: status(),
         priority: Number(priority()) || 2,
-        labelIds: existing?.labelIds ?? null,
+        labelIds: selectedLabelIds(),
       });
     } catch (err) {
       error.set(err instanceof Error ? err.message : String(err));
@@ -164,6 +201,78 @@ function IssueComposerBody() {
         />
       </View>
 
+      {/* Labels multi-select strip (default Bug / Feature + inline quick-create) */}
+      <View class="flex-row flex-wrap items-center gap-1.5">
+        <View class="flex-row items-center gap-1 pr-1">
+          <Icon name="tag" size="xs" tone="muted" />
+          <Text class="text-xs text-muted-foreground">{t("issue.propLabels")}</Text>
+        </View>
+        <Each of={labels()} key={(l) => l.id}>
+          {(lbl) => {
+            const active = () => selectedLabelIds().includes(lbl().id);
+            const dot = () => resolveLabelColor(lbl().colorIndex);
+            return (
+              <BaseButton
+                accessibilityLabel={lbl().name}
+                testID={`composer-label-${lbl().name}`}
+                onPress={() => toggleLabel(lbl().id)}
+                class={`min-h-7 flex-row items-center gap-1.5 rounded-(--radius-full) border px-2.5 py-0.5 ${
+                  active()
+                    ? "border-ring bg-surface-selected"
+                    : "border-border-subtle bg-surface-subtle hover:bg-surface-hover"
+                } ${colorMotion} ${focusRing}`}
+              >
+                <View
+                  class="size-2 rounded-(--radius-full)"
+                  style={{ backgroundColor: dot() }}
+                />
+                <Text
+                  class={`text-xs leading-4 ${
+                    active() ? "font-semibold text-foreground" : "text-text-secondary"
+                  }`}
+                >
+                  {lbl().name}
+                </Text>
+              </BaseButton>
+            );
+          }}
+        </Each>
+        <If
+          when={addingLabel()}
+          else={
+            <Button
+              variant="ghost"
+              size="xs"
+              icon="plus"
+              label={t("issue.addLabel")}
+              testID="composer-add-label-btn"
+              onPress={() => addingLabel.set(true)}
+            />
+          }
+        >
+          <View class="flex-row items-center gap-1">
+            <Input
+              autoFocus
+              size="sm"
+              class="w-32"
+              placeholder={t("issue.newLabelPlaceholder")}
+              accessibilityLabel={t("issue.newLabelPlaceholder")}
+              value={newLabelName()}
+              testID="composer-new-label-input"
+              onChange={(val) => newLabelName.set(val)}
+              onSubmit={commitNewLabel}
+            />
+            <Button
+              variant="outline"
+              size="xs"
+              label={t("issue.createLabel")}
+              testID="composer-create-label-btn"
+              onPress={commitNewLabel}
+            />
+          </View>
+        </If>
+      </View>
+
       {/* Compact Pill Options + Primary Commit */}
       <View class="flex-row flex-wrap items-center justify-between gap-3 border-t border-border-line pt-3.5">
         <View class="flex-row flex-wrap items-center gap-1.5">
@@ -174,8 +283,8 @@ function IssueComposerBody() {
             onChange={(val) => status.set(val)}
             leading={<StatusGlyph status={status()} size="xs" />}
             items={[
-              { value: "in_progress", title: statusLabel("in_progress") },
               { value: "todo", title: statusLabel("todo") },
+              { value: "in_progress", title: statusLabel("in_progress") },
               { value: "done", title: statusLabel("done") },
             ]}
           />

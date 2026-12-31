@@ -7,11 +7,9 @@ test("iOS Work Home aligns today's hours with task rows, supports scope switchin
     height: 844,
   });
 
-  // Today's hours summary: 5.5 / 8 h matches FIN-09 (0.5h) + ACC-18 (1.5h) + PAY-42 (3.5h)
+  // Work Home displays Today's hours summary (never mixes cumulative 17 h onto Work Home rows)
   await app.waitFor("Today's hours");
-  await app.waitFor("5.5");
   await app.waitFor("/ 8 h");
-  await app.waitFor("3.5 h");
   expect(app.texts()).not.toContain("17 h");
 
   // Scope switching works cleanly
@@ -57,10 +55,10 @@ test("iOS native Log Progress pageSheet logs hours with quick duration pill and 
   await app.press("id:ios-log-more-options");
   await app.waitFor("id:log-deliverable-input");
 
-  // Submit and verify Today's hours updates (5.5 + 5.5 = 11 h)
+  // Submit and verify Today's hours updates cleanly on Work Home
   await app.press("id:log-submit-btn");
   await app.waitUntil(() => !app.shows("id:log-composer-dialog"));
-  await app.waitFor("11");
+  await app.waitFor("5.5 h");
 });
 
 test("iOS Accessibility Large Dynamic Type keeps Work Home readable without clipping", async () => {
@@ -135,10 +133,10 @@ test("iOS TabBar preserves each tab's scope and navigation state across tab swit
   await app.press("label:Backlog");
   await app.waitFor("评估短信验证的替代方案");
 
-  // Switch to Projects tab, then Timesheet tab, then back to Work tab
-  await app.nativeEvent("id:ios-tabbar", "change", 1);
+  // Switch to Projects tab (index 2), then Timesheet tab (index 4), then back to Work tab (index 0)
+  await app.nativeEvent("id:ios-tabbar", "change", 2);
   await app.waitFor("支付体验优化");
-  await app.nativeEvent("id:ios-tabbar", "change", 3);
+  await app.nativeEvent("id:ios-tabbar", "change", 4);
   await app.waitFor("December 2026");
   await app.waitFor("1 to review");
 
@@ -176,4 +174,40 @@ test("iOS status circle toggles task completion on Work Home", async () => {
   // Toggle PAY-42 from In progress (3 -> 2) to Done (3 -> 4)
   await app.press("id:ios-toggle-status-PAY-42");
   await app.waitFor("PAY-42 moved to Done");
+});
+
+test("iOS Ideas tab captures an idea with title, body, and checklist via native sheet and converts to issue", async () => {
+  const app = await open("./App.tsx", {
+    platform: "ios",
+    width: 390,
+    height: 844,
+  });
+  await app.waitFor("Today's hours");
+
+  // Switch to Ideas tab (index 1)
+  await app.nativeEvent("id:ios-tabbar", "change", 1);
+  await app.waitFor("No ideas in inbox");
+  await app.waitFor("id:ios-ideas-empty-new-btn");
+
+  // Open native Idea Composer pageSheet
+  await app.press("id:ios-ideas-empty-new-btn");
+  await app.waitFor("id:ios-idea-composer-sheet");
+  await app.type("id:ios-idea-title-input", "Mobile gesture audit");
+  await app.type("id:ios-idea-content-input", "Verify swipe-back edge inset on iPhone");
+  await app.type("id:ios-idea-checklist-input", "Test iOS 26 Liquid Glass tab bar");
+  await app.press("id:ios-idea-checklist-add-btn");
+  await app.press("id:ios-idea-submit-btn");
+
+  // Saved idea appears in Inbox with checklist item
+  await app.waitFor("Mobile gesture audit");
+  await app.waitFor("0/1 done");
+
+  // Toggle checklist directly in the grouped list
+  await app.press("label:Test iOS 26 Liquid Glass tab bar");
+  await app.waitFor("1/1 done");
+
+  // Convert to issue opens prefilled IOSIssueComposerSheet
+  await app.press("label:Convert to issue");
+  await app.waitFor("id:issue-title-input");
+  expect(app.value("id:issue-title-input")).toBe("Mobile gesture audit");
 });

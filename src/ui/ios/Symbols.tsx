@@ -4,6 +4,8 @@
  */
 export const IOS_SYMBOLS = {
   tabWork: "checklist",
+  tabIdeas: "lightbulb",
+  tabIdeasSelected: "lightbulb.fill",
   tabProjects: "square.stack.3d.up",
   tabProjectsSelected: "square.stack.3d.up.fill",
   tabCycles: "arrow.triangle.2.circlepath",
@@ -34,4 +36,10 @@ export const IOS_SYMBOLS = {
   unpin: "pin.slash",
   chevronUp: "arrow.up",
   chevronDown: "arrow.down",
+  archive: "archivebox",
+  archiveRestore: "tray.and.arrow.up",
+  photo: "photo",
+  photoPlus: "photo.badge.plus",
+  checklist: "checklist",
+  arrowUpRight: "arrow.up.right",
 } as const;

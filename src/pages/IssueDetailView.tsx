@@ -1,10 +1,12 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import {
   currentIssueId,
   cycleById,
   formatDayHeading,
   formatHours,
   issueById,
+  labels,
+  labelsForIssue,
   logsForIssue,
   navigateTo,
   openEditIssueModal,
@@ -12,18 +14,25 @@ import {
   openNewLogModal,
   priorityLabel,
   projectById,
+  saveLabelCommand,
   splitSummaryText,
   statusLabel,
   t,
+  toggleIssueLabelQuick,
   totalMinutesForIssue,
   updateIssueStatusQuick,
 } from "../store";
 import {
   Button,
+  DropdownItem,
+  DropdownMenu,
+  DropdownSeparator,
   EmptyState,
   Icon,
+  Input,
   InteractiveRow,
   isMobileUI,
+  LabelChip,
   PriorityBars,
   ProjectDot,
   Select,
@@ -33,6 +42,25 @@ import {
 /** Issue detail view combining Linear properties with unified progress & work-log history. */
 export function IssueDetailView() {
   const issue = () => issueById(currentIssueId());
+  const addingLabel = signal<boolean>(false);
+  const newLabelName = signal<string>("");
+
+  const commitNewLabel = (issueId: string) => {
+    const trimmed = newLabelName().trim();
+    if (!trimmed) {
+      addingLabel.set(false);
+      return;
+    }
+    const saved = saveLabelCommand(trimmed);
+    if (saved) {
+      const cur = issueById(issueId);
+      if (cur && !cur.labelIds.includes(saved.id)) {
+        toggleIssueLabelQuick(issueId, saved.id);
+      }
+      newLabelName.set("");
+      addingLabel.set(false);
+    }
+  };
 
   return (
     <If when={issue()}>
@@ -72,8 +100,8 @@ export function IssueDetailView() {
                   onChange={(next) => updateIssueStatusQuick(cur().id, next)}
                   leading={<StatusGlyph status={cur().status} size="sm" />}
                   items={[
-                    { value: "in_progress", title: statusLabel("in_progress") },
                     { value: "todo", title: statusLabel("todo") },
+                    { value: "in_progress", title: statusLabel("in_progress") },
                     { value: "done", title: statusLabel("done") },
                   ]}
                 />
@@ -138,6 +166,88 @@ export function IssueDetailView() {
                     </Text>
                   </View>
                 </Button>
+              </View>
+
+              <View class="flex-row items-center gap-6">
+                <Text class="w-16 text-xs text-muted-foreground">
+                  {t("issue.propLabels")}
+                </Text>
+                <View class="flex-1 flex-row flex-wrap items-center gap-1.5">
+                  <Each of={labelsForIssue(cur())} key={(l) => l.id}>
+                    {(lbl) => (
+                      <LabelChip
+                        name={lbl().name}
+                        colorIndex={lbl().colorIndex}
+                        onRemove={() => toggleIssueLabelQuick(cur().id, lbl().id)}
+                      />
+                    )}
+                  </Each>
+                  <DropdownMenu
+                    trigger={
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        icon="tag"
+                        label={
+                          labelsForIssue(cur()).length > 0
+                            ? t("issue.addLabel")
+                            : t("issue.labelsEmpty")
+                        }
+                        accessibilityLabel={t("issue.propLabels")}
+                        testID="detail-labels-menu"
+                      />
+                    }
+                  >
+                    <Each of={labels()} key={(l) => l.id}>
+                      {(lbl) => (
+                        <DropdownItem
+                          label={lbl().name}
+                          checked={cur().labelIds.includes(lbl().id)}
+                          onSelect={() => toggleIssueLabelQuick(cur().id, lbl().id)}
+                        />
+                      )}
+                    </Each>
+                    <DropdownSeparator />
+                    <DropdownItem
+                      label={t("issue.newLabelAction")}
+                      onSelect={() => {
+                        newLabelName.set("");
+                        addingLabel.set(true);
+                      }}
+                    />
+                  </DropdownMenu>
+                  <If when={addingLabel()}>
+                    <View class="flex-row items-center gap-1.5">
+                      <Input
+                        autoFocus
+                        size="sm"
+                        class="w-36"
+                        placeholder={t("issue.newLabelPlaceholder")}
+                        accessibilityLabel={t("issue.newLabelPlaceholder")}
+                        value={newLabelName()}
+                        testID="detail-new-label-input"
+                        onChange={(val) => newLabelName.set(val)}
+                        onSubmit={() => commitNewLabel(cur().id)}
+                      />
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        label={t("issue.createLabel")}
+                        testID="detail-create-label-btn"
+                        onPress={() => commitNewLabel(cur().id)}
+                      />
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        label={t("common.cancel")}
+                        onPress={() => {
+                          newLabelName.set("");
+                          addingLabel.set(false);
+                        }}
+                      />
+                    </View>
+                  </If>
+                </View>
               </View>
             </View>
 

@@ -8,6 +8,7 @@ import {
 import type { ProjectRecord } from "dayfold-native";
 import {
   activeCycle,
+  activeIdeasCount,
   currentNavSection,
   currentObjectId,
   currentPage,
@@ -43,11 +44,12 @@ import {
 import type { MessageKey } from "../i18n";
 
 const NAV_ITEMS: Array<{
-  key: "work" | "projects" | "cycles" | "month";
+  key: "work" | "ideas" | "projects" | "cycles" | "month";
   labelKey: MessageKey;
   icon: IconName;
 }> = [
   { key: "work", labelKey: "nav.work", icon: "list-todo" },
+  { key: "ideas", labelKey: "nav.ideas", icon: "lightbulb" },
   { key: "projects", labelKey: "nav.projects", icon: "layers" },
   { key: "cycles", labelKey: "nav.cycles", icon: "repeat-2" },
   { key: "month", labelKey: "nav.month", icon: "calendar-clock" },
@@ -276,8 +278,13 @@ export function Sidebar() {
           <Each of={NAV_ITEMS} key={(it) => it.key}>
             {(item) => {
               const selected = () => currentNavSection() === item().key;
-              const badgeCount = () =>
-                item().key === "month" ? pendingReviewCount() : 0;
+              const badgeCount = () => {
+                if (item().key === "month") return pendingReviewCount();
+                if (item().key === "ideas") return activeIdeasCount();
+                return 0;
+              };
+              const badgeTone = () =>
+                item().key === "month" ? "warning" : "neutral";
               return (
                 <InteractiveRow
                   accessibilityLabel={t(item().labelKey)}
@@ -301,7 +308,7 @@ export function Sidebar() {
                     {t(item().labelKey)}
                   </Text>
                   <If when={badgeCount() > 0}>
-                    <Badge label={String(badgeCount())} tone="warning" />
+                    <Badge label={String(badgeCount())} tone={badgeTone()} />
                   </If>
                 </InteractiveRow>
               );

@@ -7,8 +7,8 @@ Dayfold 是一款面向个人开发者的本地优先（Local-first）任务与�
 - **Desktop（macOS 主平台与桌面 Web）**
   - 自绘隐藏式系统标题栏（`titleBar: { style: "hidden", height: 48, controlsOffset: { x: 17, y: 17 } }`），左侧预留原生红黄绿交通灯按钮区域，顶部空白区域支持拖拽窗口（`windowDrag: true`），交互控件显式标记 `windowDrag: false`。
   - 原创可自由调整宽度的三栏工作台（`ResizablePanelGroup` + `ResizablePanel`，拖动分割线实时无延迟调整并持久化至本地存储）：
-    - **左栏（导航侧栏，默认 `224pt`，范围 `180–360pt`）**：顶部精简隐藏式标题栏（仅保留展开/收起按钮）、品牌标识、`⌘K` 搜索入口、四大导航目的地（Home / 项目 / 迭代 / 工时表及待核对计数）、项目列表、当前迭代进度卡片、底部本地 SQLite/模板状态、外观与语言设置（`⌘,`）与快捷键入口。
-    - **中栏（主工作区 `flex-1`，最小 `320pt`）**：当前视图标题栏（新建任务 `C`、筛选、列表/看板切换、工时表导入模板与预览导出）、按状态分组的任务列表/三列看板、项目/迭代集合或任务详情页。
+    - **左栏（导航侧栏，默认 `224pt`，范围 `180–360pt`）**：顶部精简隐藏式标题栏（仅保留展开/收起按钮）、品牌标识、`⌘K` 搜索入口、五大导航目的地（工作 / 灵感及待整理计数 / 项目 / 迭代 / 工时表及待核对计数）、项目列表、当前迭代进度卡片、底部外观与语言设置（`⌘,`）与快捷键入口。
+    - **中栏（主工作区 `flex-1`，最小 `320pt`）**：当前视图标题栏（新建任务 `C`、新建灵感 `N`、筛选、列表/看板切换、工时表导入模板与预览导出）、按状态分组的任务列表/三列看板、**灵感速记与流转页（顶部内联速记卡支持标题 + 正文 + 待办勾选框 + 图片附件，支持按待整理/已转任务/已归档筛选、置顶与一键转为正式任务）**、项目/迭代集合或任务详情页。
     - **右栏（今日工时栏，默认 `320pt`，范围 `260–480pt`，工时表视图自动收起）**：按日期切换当日累计工时（`X / 8 h`）、32 段按项目配色的工时刻度条、主操作「记录进展 `L`」、按时间线排列的当日工作记录与底部「核对工时表」快捷跳转。
   - 完整多语言与主题偏好支持（`src/i18n.ts` + `AppearanceModal`）：外观支持「跟随系统 / 浅色 / 深色」（`setColorScheme`），界面语言默认英文（`en`，主工作台标签为 `Home`），通过标准 `Select` 下拉在「跟随系统 / English / 简体中文 / 繁體中文」间实时切换（`setLocale`），两项偏好持久化于本地 SQLite `settings` 表，同时保持写入公司 `.xlsm` 单元格的模板数据值原样不变。
   - 完整应用图标（`assets/icon.svg` + `assets/icon.png`，`nsh.json` `"icon"`）：基于侧栏 `dayfold-mark` 折叠图形制作 1024×1024 全铺不透明 sRGB 图标，符合 Apple macOS / iOS 自动超椭圆裁切与安全留白规范。
@@ -16,7 +16,7 @@ Dayfold 是一款面向个人开发者的本地优先（Local-first）任务与�
 - **iOS（iPhone / iPad 原生体验）**
   - **平台与尺寸分离（`src/ui/platform.ts`）**：区分平台类型（`isIOS()`、`isNativeMobile()`）与布局宽度（`isCompactLayout()`、`isTabletLayout()`、`horizontalSizeClass()`），iPhone 横屏或宽屏 iPad 永不退回 macOS 桌面工作台，桌面端窄窗口继续保留紧凑响应适配。
   - **原生导航体系**：
-    - **iPhone / 紧凑宽度**：原生 `TabBar`（iOS 26 自动呈现 Liquid Glass 悬浮药丸底栏，旧版本自然回退系统材质），采用系统 SF Symbols（`checklist`、`square.stack.3d.up`、`arrow.triangle.2.circlepath`、`calendar`），保留工时表待核对角标；四个标签各自持有独立挂载的原生 `NavStack`（`UINavigationController`），完整保留各标签的导航栈、筛选状态、折叠状态与滚动位置，支持系统 Large Title 滚动收缩、原生返回按钮与边缘交互式侧滑返回（`popOnSwipe`），重复点按当前标签自动回到根页。
+    - **iPhone / 紧凑宽度**：原生 `TabBar`（iOS 26 自动呈现 Liquid Glass 悬浮药丸底栏，旧版本自然回退系统材质），采用系统 SF Symbols（`checklist`、`lightbulb`、`square.stack.3d.up`、`arrow.triangle.2.circlepath`、`calendar`），保留工时表待核对角标；五个标签各自持有独立挂载的原生 `NavStack`（`UINavigationController`），完整保留各标签的导航栈、筛选状态、折叠状态与滚动位置，支持系统 Large Title 滚动收缩、原生返回按钮与边缘交互式侧滑返回（`popOnSwipe`），重复点按当前标签自动回到根页。
     - **iPad 常规宽度**：原生 `SplitView`（`UISplitViewController`），左侧触控友好的分组导航侧栏，右侧独立 `NavStack` 呈现工作台、项目、迭代、工时表与详情页，分屏缩窄至 Compact 时自动平滑回退单栏。
   - **独立 iOS 视觉系统（`theme.json` `ios-*` 语义 Token + `src/ui/ios/`）**：
     - 浅色采用系统分组层级（`ios-grouped-bg: #f2f2f7`、`ios-grouped-surface: #ffffff`），深色采用纯黑 OLED 分组层级（`ios-grouped-bg: #000000`、`ios-grouped-surface: #1c1c1e`、`ios-grouped-elevated: #2c2c2e`），弱化边框与描边，以分组圆角（`14pt` `borderCurve: "continuous"`）、内嵌发丝分隔线与留白建立层次。
@@ -66,7 +66,7 @@ Dayfold 是一款面向个人开发者的本地优先（Local-first）任务与�
 | 3. 选中态移动 | 顶部任务范围切换、侧栏当前导航项、月报每日柱状图选中态、外观主题卡片与语言列表单选态 | `Tabs` 原生滑动 `indicatorClass`（`duration-200 ease-in-out`）；`SegmentedControl`、`ChoiceCardGroup`、`ChoiceListGroup` 与侧栏选中边框/底色 `transition-colors duration-150` | 指示器与选中底色直接跳转，无过渡动画 |
 | 4. 内容进入与离开 | 桌面端切换主页面、推入详情与返回；iOS 页面 Push / Pop、Tab 切换；新增工时记录与 Toast 通知 | 桌面端页面容器绑定 `createMotion`（平级切换淡入 `150ms`，进入/返回详情平移 `±8pt` 淡入 `210ms`）；**iOS 端移除自绘位移动画，改由原生 `NavStack`（`UINavigationController`）提供系统 Push / Pop 与交互式侧滑返回动画，`TabBar` 使用原生 Liquid Glass 切换**；`Toast` `startingClass` 上浮 `8pt` 淡入、`endingClass` 淡出 | 桌面 `createMotion` 自动落至终点无位移；iOS 遵循系统 Reduce Motion 转场；`Toast` 直接显隐 |
 | 5. 浮层打开与收起 | 桌面端居中弹窗与级联菜单；iOS 端记录进展、新建任务、当日工时、搜索、选择器与导出预览 | 桌面 `Dialog` `animation="fade"`，`Select` / `DropdownMenu` / `DropdownSubmenu` 绑定 `popupStartingClass` / `popupEndingClass`（`150ms`）；**iOS 端表单与详情浮层使用原生 `Dialog` `presentation="pageSheet"` / `"formSheet"` 与系统 `grabber`、`detents`、`closeOnSwipe` 系统过渡；顶部工具栏菜单使用原生 UIKit `UIMenu`；快捷单项选择与危险确认使用原生 `AlertDialog`（`alert` / `actionSheet`）** | 缩放与位移归零，遵循系统 Reduce Motion，即时呈现并保留焦点恢复 |
-| 6. 用户触发的布局变化 | 桌面端收起/展开侧栏与工时栏；双端折叠任务分组、展开记录进展「更多选项」、拖拽重排落位；iOS 原生开关切换 | 侧栏、分组切换与卡片落位前调用 `animateLayout()`（`LayoutAnimation.easeInEaseOut`，`base: 210ms`）；「更多选项」使用 `Collapsible` 原生 `reveal` 展开；iOS `Switch` 滑块使用 `transition-transform duration-150` + 轻触反馈 | `reduceMotion()` 为真时跳过 `LayoutAnimation` 与 `Collapsible` / 滑块过渡动画，布局直接到位 |
+| 6. 用户触发的布局变化 | 桌面端收起/展开侧栏与工时栏；双端折叠任务分组、展开记录进展「更多选项」、拖拽重排落位、灵感新增/置顶/归档/删除重排；iOS 原生开关切换 | 侧栏、分组切换、灵感列表变更与卡片落位前调用 `animateLayout()`（`LayoutAnimation.easeInEaseOut`，`base: 210ms`）；「更多选项」使用 `Collapsible` 原生 `reveal` 展开；iOS `Switch` 滑块使用 `transition-transform duration-150` + 轻触反馈 | `reduceMotion()` 为真时跳过 `LayoutAnimation` 与 `Collapsible` / 滑块过渡动画，布局直接到位 |
 | 7. 拖拽、手势与触感反馈 | 桌面端三栏分割线与看板/列表拖拽；iOS 原生边缘滑动返回、Sheet 下滑关闭、关键操作 Haptics | 桌面端任务卡片使用 `dragValue` / `dragPreview` 1:1 跟随，三栏分割线使用 `ResizablePanelGroup`；**iOS 端使用原生 `NavPage` `popOnSwipe` 边缘返回与 `Dialog` `closeOnSwipe` 下滑关闭；在分段切换、快捷时长点击、开关切换触发 `Haptics.selection()`，任务完成触发 `Haptics.impact("light")`，保存/导出成功触发 `Haptics.notification("success")`，校验阻塞/失败触发 `Haptics.notification("error")`（普通列表点击不震动）** | 保持 1:1 手势跟随与触感反馈，关闭辅助位移动画与过渡 |
 | 8. 加载与文件读写反馈 | 导入 `.xlsm` 模板校验、写入并校验导出 `.xlsm` 文件 | 提交按钮在异步文件处理期间进入 `disabled` 防重入态并切换文案，完成后通过 `ToastViewport` 与导出摘要面板反馈结果 | 静态文案状态切换，无旋转闪烁 |
 | 9. 持续性实时动画 | 无（工时与任务工具需保持安静克制，不引入呼吸灯或常驻 Shader） | 无常驻帧动画，平时零额外 GPU 重绘 | 无 |

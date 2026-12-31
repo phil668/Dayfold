@@ -1,3 +1,4 @@
+import { Buffer } from "buffer";
 import {
   announce,
   batch,
@@ -30,8 +31,13 @@ import {
   type CycleInput,
   type CycleRecord,
   type ExportHistoryRecord,
+  type IdeaChecklistItem,
+  type IdeaImageAttachment,
+  type IdeaInput,
+  type IdeaRecord,
   type IssueInput,
   type IssueRecord,
+  type LabelRecord,
   type LogValidation,
   type MonthPreview,
   type ProjectInput,
@@ -52,9 +58,26 @@ import {
 } from "./i18n";
 import { animateLayout, isIOS, toast } from "./ui";
 
-export type NavDestination = "work" | "projects" | "project" | "cycles" | "cycle" | "month";
+export type NavDestination =
+  | "work"
+  | "ideas"
+  | "projects"
+  | "project"
+  | "cycles"
+  | "cycle"
+  | "month";
+export type NavSection = "work" | "ideas" | "projects" | "cycles" | "month";
 export type WorkScope = "current" | "all" | "backlog";
+export type IdeaScope = "active" | "converted" | "archived";
 export type PageMotionKind = "appear" | "enter" | "back";
+
+export interface IssueComposerPrefill {
+  title: string;
+  description: string;
+  projectId?: string | null;
+  labelIds?: string[];
+  sourceIdeaId?: string | null;
+}
 
 /** Sentinel `issueId` for standalone Leave (`请假` / `P351-休假`) work logs. */
 export const LEAVE_WORK_ITEM_ID = "__leave__";
@@ -183,6 +206,7 @@ export function splitSummaryText(minutes: number, isLeave = false): string {
 }
 
 export const STATUS_ORDER = ["in_progress", "todo", "done"] as const;
+export const BOARD_STATUS_ORDER = ["todo", "in_progress", "done"] as const;
 export const STATUS_LABELS: Record<string, string> = {
   in_progress: "进行中",
   todo: "待处理",
@@ -212,7 +236,11 @@ const activePage = signal<NavDestination>("work");
 const selectedObjectId = signal<string | null>(null);
 const selectedIssueId = signal<string | null>(null);
 const workScope = signal<WorkScope>("current");
+const ideaScope = signal<IdeaScope>("active");
+const ideaProjectFilter = signal<string>("");
+const ideaLabelFilter = signal<string>("");
 const priorityFilter = signal<number>(0);
+const labelFilter = signal<string>("");
 const boardMode = signal<boolean>(true);
 const collapsedGroups = signal<Record<string, boolean>>({});
 const sidebarOpen = signal<boolean>(true);
@@ -232,7 +260,15 @@ const issueComposerState = signal<{
   open: boolean;
   editingId: string | null;
   defaultStatus: string;
-}>({ open: false, editingId: null, defaultStatus: "todo" });
+  prefill?: IssueComposerPrefill | null;
+}>({ open: false, editingId: null, defaultStatus: "todo", prefill: null });
+
+const ideaComposerState = signal<{
+  open: boolean;
+  editingId: string | null;
+}>({ open: false, editingId: null });
+
+const previewImageState = signal<IdeaImageAttachment | null>(null);
 
 const logComposerState = signal<{
   open: boolean;
@@ -442,6 +478,14 @@ export const snapshot = () => workspace();
 export const projects = () => workspace().projects;
 export const cycles = () => workspace().cycles;
 export const issues = () => workspace().issues;
+export const labels = () => workspace().labels;
+export const ideas = () => workspace().ideas;
+export const activeIdeasCount = () =>
+  ideas().filter((it) => it.status === "active").length;
+export const currentIdeaScope = () => ideaScope();
+export const currentIdeaProjectFilter = () => ideaProjectFilter();
+export const currentIdeaLabelFilter = () => ideaLabelFilter();
+export const currentLabelFilter = () => labelFilter();
 export const logs = () => workspace().logs;
 export const activeTemplate = () => workspace().activeTemplate ?? null;
 export const allTemplates = () => workspace().templates;
@@ -469,7 +513,7 @@ export function isIsolatedTestEnv(): boolean {
 }
 
 export const currentPage = () => activePage();
-export const currentNavSection = (): "work" | "projects" | "cycles" | "month" => {
+export const currentNavSection = (): NavSection => {
   const p = activePage();
   if (p === "project") return "projects";
   if (p === "cycle") return "cycles";
@@ -773,6 +817,8 @@ export const lastExport = () => latestExportRecord();
 
 export const issueComposer = () => issueComposerState();
 export const logComposer = () => logComposerState();
+export const ideaComposer = () => ideaComposerState();
+export const previewIdeaImage = () => previewImageState();
 export const projectModal = () => projectModalState();
 export const cycleModal = () => cycleModalState();
 export const isPreviewModalOpen = () => previewModalOpen();
@@ -795,6 +841,59 @@ export function cycleById(id?: string | null): CycleRecord | undefined {
 export function issueById(id?: string | null): IssueRecord | undefined {
   if (!id) return undefined;
   return issues().find((i) => i.id === id);
+}
+
+export function labelById(id?: string | null): LabelRecord | undefined {
+  if (!id) return undefined;
+  return labels().find((l) => l.id === id);
+}
+
+export function ideaById(id?: string | null): IdeaRecord | undefined {
+  if (!id) return undefined;
+  return ideas().find((it) => it.id === id);
+}
+
+export function labelsForIdea(idea?: IdeaRecord | null): LabelRecord[] {
+  if (!idea || !idea.labelIds?.length) return [];
+  const all = labels();
+  return idea.labelIds
+    .map((id) => all.find((l) => l.id === id))
+    .filter((l): l is LabelRecord => Boolean(l));
+}
+
+export function visibleIdeas(): IdeaRecord[] {
+  const scope = ideaScope();
+  const projId = ideaProjectFilter();
+  const lblId = ideaLabelFilter();
+  let list = ideas().filter((it) => it.status === scope);
+  if (projId) {
+    list = list.filter((it) => it.projectId === projId);
+  }
+  if (lblId) {
+    list = list.filter((it) => it.labelIds.includes(lblId));
+  }
+  return list;
+}
+
+export function labelsForIssue(issue?: IssueRecord | null): LabelRecord[] {
+  if (!issue || !issue.labelIds?.length) return [];
+  const all = labels();
+  return issue.labelIds
+    .map((id) => all.find((l) => l.id === id))
+    .filter((l): l is LabelRecord => Boolean(l));
+}
+
+/** Formats an ISO-8601 issue `createdAt` timestamp concisely (`12/30 14:21`, or `2025/12/30` for other years). */
+export function formatIssueCreatedAt(iso?: string | null): string {
+  if (!iso) return "";
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?/);
+  if (!m) return iso.slice(0, 10);
+  const [, yyyy, mm, dd, hh, min] = m;
+  const curYear = today.slice(0, 4);
+  if (yyyy !== curYear) {
+    return `${yyyy}/${mm}/${dd}`;
+  }
+  return hh && min ? `${mm}/${dd} ${hh}:${min}` : `${mm}/${dd}`;
 }
 
 export function logById(id?: string | null): WorkLogRecord | undefined {
@@ -840,6 +939,7 @@ export function issuesForScope(options: {
   projectId?: string | null;
   cycleId?: string | null;
   priority?: number;
+  labelId?: string;
 }): IssueRecord[] {
   let list = issues();
   if (options.projectId) {
@@ -859,6 +959,10 @@ export function issuesForScope(options: {
   if (prio > 0) {
     list = list.filter((i) => i.priority === prio);
   }
+  const lid = options.labelId ?? labelFilter();
+  if (lid) {
+    list = list.filter((i) => i.labelIds.includes(lid));
+  }
   return list;
 }
 
@@ -867,6 +971,7 @@ export function visibleIssues(): IssueRecord[] {
   const objId = selectedObjectId();
   const scope = workScope();
   const prio = priorityFilter();
+  const lid = labelFilter();
   const curCycle = activeCycle();
 
   let list = issues();
@@ -884,6 +989,9 @@ export function visibleIssues(): IssueRecord[] {
   if (prio > 0) {
     list = list.filter((i) => i.priority === prio);
   }
+  if (lid) {
+    list = list.filter((i) => i.labelIds.includes(lid));
+  }
   return list;
 }
 
@@ -891,7 +999,14 @@ export function visibleIssues(): IssueRecord[] {
 
 export function closeAllOverlays() {
   batch(() => {
-    issueComposerState.set({ open: false, editingId: null, defaultStatus: "todo" });
+    issueComposerState.set({
+      open: false,
+      editingId: null,
+      defaultStatus: "todo",
+      prefill: null,
+    });
+    ideaComposerState.set({ open: false, editingId: null });
+    previewImageState.set(null);
     logComposerState.set({
       open: false,
       editingLogId: null,
@@ -914,7 +1029,7 @@ export interface IOSNavBridge {
   pushIssue: (issueId: string) => void;
   pushProject: (projectId: string) => void;
   pushCycle: (cycleId: string) => void;
-  selectTab: (tab: "work" | "projects" | "cycles" | "month") => void;
+  selectTab: (tab: NavSection) => void;
   openSettings: () => void;
   openSearch: () => void;
   onIssueDeleted: (issueId: string) => void;
@@ -942,7 +1057,13 @@ export function navigateTo(page: NavDestination, objectId: string | null = null)
       iosNavBridge.pushCycle(objectId);
       return;
     }
-    if (page === "work" || page === "projects" || page === "cycles" || page === "month") {
+    if (
+      page === "work" ||
+      page === "ideas" ||
+      page === "projects" ||
+      page === "cycles" ||
+      page === "month"
+    ) {
       iosNavBridge.selectTab(page);
       return;
     }
@@ -992,6 +1113,22 @@ export function setWorkScope(next: WorkScope) {
 
 export function setPriorityFilter(next: number) {
   priorityFilter.set(next);
+}
+
+export function setLabelFilter(next: string) {
+  labelFilter.set(next);
+}
+
+export function setIdeaScope(next: IdeaScope) {
+  ideaScope.set(next);
+}
+
+export function setIdeaProjectFilter(next: string) {
+  ideaProjectFilter.set(next);
+}
+
+export function setIdeaLabelFilter(next: string) {
+  ideaLabelFilter.set(next);
 }
 
 export function toggleBoardMode() {
@@ -1088,7 +1225,12 @@ export function toggleAppearance() {
 // --- Overlay openers ---
 
 export function openNewIssueModal(defaultStatus = "todo") {
-  issueComposerState.set({ open: true, editingId: null, defaultStatus });
+  issueComposerState.set({
+    open: true,
+    editingId: null,
+    defaultStatus,
+    prefill: null,
+  });
 }
 
 export function openEditIssueModal(issueId: string) {
@@ -1097,13 +1239,67 @@ export function openEditIssueModal(issueId: string) {
     open: true,
     editingId: issueId,
     defaultStatus: existing?.status ?? "todo",
+    prefill: null,
+  });
+}
+
+export function openConvertIdeaToIssueModal(ideaId: string) {
+  const idea = ideaById(ideaId);
+  if (!idea) return;
+  const firstLine = idea.content
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  const title = idea.title.trim() || firstLine || "";
+  const bodyParts: string[] = [];
+  if (idea.content.trim()) {
+    bodyParts.push(idea.content.trim());
+  }
+  if (idea.checklist.length > 0) {
+    const listMd = idea.checklist
+      .map((item) => `- [${item.checked ? "x" : " "}] ${item.text}`)
+      .join("\n");
+    bodyParts.push(listMd);
+  }
+  batch(() => {
+    ideaComposerState.set({ open: false, editingId: null });
+    issueComposerState.set({
+      open: true,
+      editingId: null,
+      defaultStatus: "todo",
+      prefill: {
+        title,
+        description: bodyParts.join("\n\n"),
+        projectId: idea.projectId ?? null,
+        labelIds: [...idea.labelIds],
+        sourceIdeaId: idea.id,
+      },
+    });
   });
 }
 
 export function setIssueComposerOpen(open: boolean) {
   if (!open) {
-    issueComposerState.update((s) => ({ ...s, open: false }));
+    issueComposerState.update((s) => ({ ...s, open: false, prefill: null }));
   }
+}
+
+export function openNewIdeaModal() {
+  ideaComposerState.set({ open: true, editingId: null });
+}
+
+export function openEditIdeaModal(ideaId: string) {
+  ideaComposerState.set({ open: true, editingId: ideaId });
+}
+
+export function setIdeaComposerOpen(open: boolean) {
+  if (!open) {
+    ideaComposerState.update((s) => ({ ...s, open: false }));
+  }
+}
+
+export function openIdeaImagePreview(image: IdeaImageAttachment | null) {
+  previewImageState.set(image);
 }
 
 export function openNewLogModal(
@@ -1203,12 +1399,27 @@ export function setMobileDailySheetOpen(open: boolean) {
 
 export function saveIssueCommand(input: IssueInput): IssueRecord {
   const isEdit = Boolean(input.id);
+  const sourceIdeaId = !isEdit
+    ? issueComposerState().prefill?.sourceIdeaId ?? null
+    : null;
   const saved = nativeStore.saveIssue(input);
+  if (sourceIdeaId) {
+    try {
+      nativeStore.setIdeaStatus(sourceIdeaId, "converted", saved.id);
+    } catch {
+      // Ignore if the source idea was deleted concurrently.
+    }
+  }
   batch(() => {
     refreshSnapshot();
     priorityFilter.set(0);
     collapsedGroups.update((g) => ({ ...g, [saved.status]: false }));
-    issueComposerState.set({ open: false, editingId: null, defaultStatus: "todo" });
+    issueComposerState.set({
+      open: false,
+      editingId: null,
+      defaultStatus: "todo",
+      prefill: null,
+    });
     if (!isEdit && !iosNavBridge) {
       selectedIssueId.set(saved.id);
       bumpMotion("enter");
@@ -1220,9 +1431,140 @@ export function saveIssueCommand(input: IssueInput): IssueRecord {
   toast.success(
     isEdit
       ? t("toast.issueUpdated")
-      : t("toast.issueCreated", { id: saved.identifier }),
+      : sourceIdeaId
+        ? t("ideas.toastConverted", { id: saved.identifier })
+        : t("toast.issueCreated", { id: saved.identifier }),
   );
   return saved;
+}
+
+const MAX_IDEA_IMAGE_BYTES = 3 * 1024 * 1024;
+export const MAX_IDEA_IMAGES = 6;
+
+/** Picks local/system images using NSH `Picker.pickImages` and encodes them into compact data URLs. */
+export async function pickIdeaImages(
+  existingCount: number,
+): Promise<IdeaImageAttachment[]> {
+  const remaining = Math.max(0, MAX_IDEA_IMAGES - existingCount);
+  if (remaining <= 0) {
+    toast.warning(t("ideas.imageLimitReached"));
+    return [];
+  }
+  try {
+    const picked = await Picker.pickImages({
+      multiple: remaining > 1,
+      limit: remaining,
+      maxDimension: 1280,
+      quality: 0.78,
+      format: "compatible",
+    });
+    if (!picked.length) return [];
+    const results: IdeaImageAttachment[] = [];
+    let skippedLarge = false;
+    for (const item of picked) {
+      if (results.length >= remaining) break;
+      const file = item.file;
+      if (file.size > MAX_IDEA_IMAGE_BYTES) {
+        skippedLarge = true;
+        continue;
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.byteLength > MAX_IDEA_IMAGE_BYTES) {
+        skippedLarge = true;
+        continue;
+      }
+      const mime = file.type && file.type.startsWith("image/") ? file.type : "image/jpeg";
+      const base64 = Buffer.from(bytes).toString("base64");
+      results.push({
+        id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: file.name || "image.jpg",
+        mimeType: mime,
+        dataUrl: `data:${mime};base64,${base64}`,
+      });
+    }
+    if (skippedLarge) {
+      toast.warning(t("ideas.imageTooLarge"));
+    }
+    return results;
+  } catch (err) {
+    toast.danger(err instanceof Error ? err.message : String(err));
+    return [];
+  }
+}
+
+export function saveIdeaCommand(
+  input: IdeaInput,
+  options?: { closeModal?: boolean },
+): IdeaRecord {
+  const isEdit = Boolean(input.id);
+  const saved = nativeStore.saveIdea(input);
+  animateLayout();
+  batch(() => {
+    refreshSnapshot();
+    if (options?.closeModal !== false) {
+      ideaComposerState.set({ open: false, editingId: null });
+    }
+  });
+  toast.success(isEdit ? t("ideas.toastUpdated") : t("ideas.toastCreated"));
+  return saved;
+}
+
+export function toggleIdeaChecklistCommand(ideaId: string, itemId: string) {
+  try {
+    nativeStore.toggleIdeaChecklistItem(ideaId, itemId);
+    refreshSnapshot();
+  } catch (err) {
+    toast.danger(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export function togglePinIdeaCommand(ideaId: string) {
+  const existing = ideaById(ideaId);
+  if (!existing) return;
+  try {
+    const nextPinned = !existing.isPinned;
+    nativeStore.setIdeaPinned(ideaId, nextPinned);
+    animateLayout();
+    refreshSnapshot();
+    toast.success(nextPinned ? t("ideas.toastPinned") : t("ideas.toastUnpinned"));
+  } catch (err) {
+    toast.danger(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export function setIdeaStatusCommand(
+  ideaId: string,
+  status: IdeaScope,
+  linkedIssueId?: string | null,
+) {
+  try {
+    nativeStore.setIdeaStatus(ideaId, status, linkedIssueId ?? null);
+    animateLayout();
+    refreshSnapshot();
+    if (status === "archived") {
+      toast.success(t("ideas.toastArchived"));
+    } else if (status === "active") {
+      toast.success(t("ideas.toastRestored"));
+    }
+  } catch (err) {
+    toast.danger(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export function deleteIdeaCommand(ideaId: string) {
+  try {
+    nativeStore.deleteIdea(ideaId);
+    animateLayout();
+    batch(() => {
+      refreshSnapshot();
+      if (ideaComposerState().editingId === ideaId) {
+        ideaComposerState.set({ open: false, editingId: null });
+      }
+    });
+    toast.success(t("ideas.toastDeleted"));
+  } catch (err) {
+    toast.danger(err instanceof Error ? err.message : String(err));
+  }
 }
 
 export function updateIssuePriorityQuick(issueId: string, priority: number) {
@@ -1365,13 +1707,73 @@ export function nudgeIssueOrder(issueId: string, direction: "up" | "down"): bool
   return false;
 }
 
+export function saveLabelCommand(
+  name: string,
+  colorIndex?: number,
+  id?: string | null,
+): LabelRecord | null {
+  try {
+    const idx = colorIndex ?? (labels().length % 8);
+    const saved = nativeStore.saveLabel(id ?? null, name, idx);
+    refreshSnapshot();
+    toast.success(t("toast.labelCreated", { name: saved.name }));
+    return saved;
+  } catch (err) {
+    toast.danger(err instanceof Error ? err.message : String(err));
+    return null;
+  }
+}
+
+export function deleteLabelCommand(id: string): boolean {
+  try {
+    const target = labelById(id);
+    const removed = nativeStore.deleteLabel(id);
+    if (removed) {
+      batch(() => {
+        if (labelFilter() === id) labelFilter.set("");
+        refreshSnapshot();
+      });
+      toast.info(t("toast.labelDeleted", { name: target?.name ?? "" }));
+    }
+    return removed;
+  } catch (err) {
+    toast.danger(err instanceof Error ? err.message : String(err));
+    return false;
+  }
+}
+
+export function toggleIssueLabelQuick(issueId: string, labelId: string) {
+  const issue = issueById(issueId);
+  if (!issue) return;
+  const has = issue.labelIds.includes(labelId);
+  const nextIds = has
+    ? issue.labelIds.filter((id) => id !== labelId)
+    : [...issue.labelIds, labelId];
+  try {
+    nativeStore.saveIssue({
+      id: issue.id,
+      title: issue.title,
+      description: issue.description,
+      projectId: issue.projectId,
+      cycleId: issue.cycleId ?? null,
+      status: issue.status,
+      priority: issue.priority,
+      labelIds: nextIds,
+    });
+    refreshSnapshot();
+  } catch (err) {
+    toast.danger(err instanceof Error ? err.message : String(err));
+  }
+}
+
 export function shiftIssueStatus(issueId: string, direction: "prev" | "next"): boolean {
   const issue = issueById(issueId);
   if (!issue) return false;
-  const idx = STATUS_ORDER.indexOf(issue.status as (typeof STATUS_ORDER)[number]);
+  const order = boardMode() ? BOARD_STATUS_ORDER : STATUS_ORDER;
+  const idx = order.indexOf(issue.status as (typeof order)[number]);
   if (idx < 0) return false;
   const nextIdx = direction === "prev" ? idx - 1 : idx + 1;
-  const nextStatus = STATUS_ORDER[nextIdx];
+  const nextStatus = order[nextIdx];
   if (!nextStatus) return false;
   return moveIssueCommand(issueId, nextStatus, {
     anchorIssueId: null,
