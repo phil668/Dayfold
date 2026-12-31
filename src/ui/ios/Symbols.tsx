@@ -42,4 +42,12 @@ export const IOS_SYMBOLS = {
   photoPlus: "photo.badge.plus",
   checklist: "checklist",
   arrowUpRight: "arrow.up.right",
+  link: "link",
+  unlink: "minus.circle",
+  safari: "safari",
+  docText: "doc.text",
+  play: "play.fill",
+  arrowDownCircle: "arrow.down.circle",
+  key: "key.fill",
+  copy: "doc.on.doc",
 } as const;

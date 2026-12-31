@@ -1,10 +1,12 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import { GitLabIssueContent } from "../GitLabIssueContent";
 import {
   cycleById,
   cycles,
   formatDayHeading,
   formatHours,
+  gitlabLinkSummaryForIssue,
   issueById,
   labels,
   labelsForIssue,
@@ -119,20 +121,32 @@ export function IOSIssueDetailView(props: IOSIssueDetailViewProps) {
         return (
           <View class="flex-1 bg-ios-grouped-bg">
             <Scroll
-              class="flex-1"
-              contentClass="pt-4 pb-28 gap-6"
+              class="flex-1 w-full"
+              contentClass="w-full pt-4 pb-28 gap-6"
             >
-              {/* Title & Description */}
-              <View class="gap-2.5 px-5">
-                <Text class="select-text text-[22px] leading-[28px] font-bold text-ios-label">
+              {/* Title & Local Notes */}
+              <View class="w-full min-w-0 gap-2.5 px-5">
+                <Text class="w-full select-text text-[22px] leading-[28px] font-bold text-ios-label">
                   {cur().title}
                 </Text>
                 <If when={cur().description.trim().length > 0}>
-                  <Text class="select-text text-[16px] leading-[23px] text-ios-label-secondary">
-                    {cur().description}
-                  </Text>
+                  <View class="gap-1">
+                    <If when={Boolean(gitlabLinkSummaryForIssue(cur().id))}>
+                      <Text class="text-[12px] font-semibold text-ios-label-tertiary">
+                        {t("gitlab.localNotesSection")}
+                      </Text>
+                    </If>
+                    <Text class="select-text text-[16px] leading-[23px] text-ios-label-secondary">
+                      {cur().description}
+                    </Text>
+                  </View>
                 </If>
               </View>
+
+              {/* Linked GitLab Issue original snapshot (read-only Markdown + media) */}
+              <If when={Boolean(gitlabLinkSummaryForIssue(cur().id))}>
+                <GitLabIssueContent issueId={cur().id} variant="ios" />
+              </If>
 
               {/* Inset Grouped Properties */}
               <IOSGroupedSection>

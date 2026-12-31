@@ -1,5 +1,15 @@
-import { keymap, signal, Text, View } from "nsh";
+import { cleanup, keymap, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
+import type {
+  GitLabDuplicateMatch,
+  GitLabRemoteIssueSnapshot,
+} from "dayfold-native";
+import {
+  openExistingDuplicateIssue,
+  previewGitLabIssueUrlCommand,
+  snapshotToLinkInput,
+  type ParsedGitLabError,
+} from "../gitlab";
 import {
   activeCycle,
   currentObjectId,
@@ -20,6 +30,7 @@ import {
   t,
 } from "../store";
 import {
+  animateLayout,
   Button,
   colorMotion,
   ComposerInput,
@@ -35,6 +46,7 @@ import {
   Select,
   StatusGlyph,
 } from "../ui";
+import { GitLabUrlPreviewPanel } from "./GitLabIssueContent";
 
 function IssueComposerBody() {
   const state = issueComposer();
@@ -71,6 +83,42 @@ function IssueComposerBody() {
   const newLabelName = signal<string>("");
   const error = signal<string | null>(null);
 
+  // Optional "Import from GitLab" draft state (for new issues only)
+  const gitlabImportOpen = signal<boolean>(false);
+  const gitlabUrl = signal<string>("");
+  const gitlabFetching = signal<boolean>(false);
+  const gitlabPreview = signal<GitLabRemoteIssueSnapshot | null>(null);
+  const gitlabDuplicate = signal<GitLabDuplicateMatch | null>(null);
+  const gitlabError = signal<ParsedGitLabError | null>(null);
+  let gitlabFetchSeq = 0;
+
+  cleanup(() => {
+    gitlabFetchSeq += 1;
+  });
+
+  const handleFetchGitLab = async () => {
+    const seq = ++gitlabFetchSeq;
+    gitlabFetching.set(true);
+    gitlabError.set(null);
+    gitlabDuplicate.set(null);
+    const res = await previewGitLabIssueUrlCommand(gitlabUrl());
+    if (seq !== gitlabFetchSeq) return;
+    gitlabFetching.set(false);
+    gitlabPreview.set(res.snapshot);
+    gitlabDuplicate.set(res.duplicate);
+    gitlabError.set(res.error);
+    if (res.snapshot && !res.duplicate) {
+      // Prefill local title with raw GitLab title (user can freely rename; local notes remain separate).
+      if (!title().trim() || title() === gitlabPreview()?.remoteTitle) {
+        title.set(res.snapshot.remoteTitle);
+        error.set(null);
+      } else {
+        title.set(res.snapshot.remoteTitle);
+        error.set(null);
+      }
+    }
+  };
+
   const selectedProject = () => projectById(projectId());
 
   const toggleLabel = (id: string) => {
@@ -106,16 +154,23 @@ function IssueComposerBody() {
       return;
     }
     try {
-      saveIssueCommand({
-        id: existing?.id ?? null,
-        title: trimmed,
-        description: description(),
-        projectId: projectId(),
-        cycleId: cycleId() === "__backlog__" ? null : cycleId(),
-        status: status(),
-        priority: Number(priority()) || 2,
-        labelIds: selectedLabelIds(),
-      });
+      const snap = !existing ? gitlabPreview() : null;
+      if (snap && gitlabDuplicate()) {
+        return;
+      }
+      saveIssueCommand(
+        {
+          id: existing?.id ?? null,
+          title: trimmed,
+          description: description(),
+          projectId: projectId(),
+          cycleId: cycleId() === "__backlog__" ? null : cycleId(),
+          status: status(),
+          priority: Number(priority()) || 2,
+          labelIds: selectedLabelIds(),
+        },
+        snap ? snapshotToLinkInput(snap) : null,
+      );
     } catch (err) {
       error.set(err instanceof Error ? err.message : String(err));
     }
@@ -162,6 +217,23 @@ function IssueComposerBody() {
             ? t("issueComposer.editTitle", { id: existing.identifier })
             : t("issueComposer.newTitle")}
         </Text>
+        <If when={!existing}>
+          <Button
+            variant={gitlabImportOpen() ? "secondary" : "ghost"}
+            size="xs"
+            icon="git-branch"
+            label={
+              gitlabImportOpen()
+                ? t("gitlab.cancelImport")
+                : t("gitlab.importFromGitLab")
+            }
+            testID="composer-import-gitlab-btn"
+            onPress={() => {
+              animateLayout();
+              gitlabImportOpen.update((v) => !v);
+            }}
+          />
+        </If>
         <IconButton
           icon="close"
           size="sm"
@@ -169,6 +241,31 @@ function IssueComposerBody() {
           onPress={() => setIssueComposerOpen(false)}
         />
       </View>
+
+      {/* Optional Import from GitLab panel */}
+      <If when={!existing && gitlabImportOpen()}>
+        <View class="rounded-(--radius) border border-border-line bg-surface-subtle p-3">
+          <GitLabUrlPreviewPanel
+            compact
+            url={gitlabUrl()}
+            onUrlChange={(val) => {
+              gitlabUrl.set(val);
+              gitlabError.set(null);
+            }}
+            fetching={gitlabFetching()}
+            preview={gitlabPreview()}
+            duplicate={gitlabDuplicate()}
+            error={gitlabError()}
+            onFetch={() => {
+              void handleFetchGitLab();
+            }}
+            onOpenDuplicate={(dupIssueId) => {
+              setIssueComposerOpen(false);
+              openExistingDuplicateIssue(dupIssueId);
+            }}
+          />
+        </View>
+      </If>
 
       {/* Borderless Title & Description Writing Canvas */}
       <View class="gap-2 py-1">
@@ -338,6 +435,7 @@ function IssueComposerBody() {
                 ? t("issueComposer.saveChanges")
                 : t("issueComposer.create")
             }
+            disabled={Boolean(!existing && gitlabDuplicate())}
             testID="issue-submit-btn"
             onPress={submit}
           />

@@ -759,3 +759,292 @@ test("ideas module supports N quick-capture, inline capture with title/body/chec
   await app.press("id:idea-inline-submit-btn");
   await app.waitFor("Inline spark note");
 });
+
+const GITLAB_INSTANCE = "https://gitlab.example.com/gitlab";
+const GITLAB_ISSUE_URL =
+  "https://gitlab.example.com/gitlab/forms/buildpack/xbk_vue_romulus/-/issues/144";
+const GITLAB_FIXTURE_ISSUE = {
+  id: 98765,
+  iid: 144,
+  project_id: 312,
+  title: "示例组件切换大小写后显示未更新",
+  description:
+    "- **现象**：键盘仍显示大写\n- 预期：显示小写\n\n[关联记录](../issues/67)\n\n![截图](/uploads/0123456789abcdef0123456789abcdef/demo.png)\n\n[视频](/uploads/fedcba9876543210fedcba9876543210/demo.mp4)",
+  state: "opened",
+  labels: ["Bug"],
+  assignees: [],
+  web_url: GITLAB_ISSUE_URL,
+  updated_at: "2026-12-29T08:00:00Z",
+};
+const GITLAB_SAMPLE_MP4 =
+  "\u0000\u0000\u0000\u0018ftypisom\u0000\u0000\u0002\u0000isommp41";
+
+test("desktop GitLab integration covers settings, import preview, media download/offline, dedup, refresh, work logs, and unlink", async () => {
+  let remoteState = "opened";
+  let remoteUpdatedAt = "2026-12-29T08:00:00Z";
+  let offlineMode = false;
+  const seenAuthUrls: string[] = [];
+
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+    network: {
+      "GET https://gitlab.example.com/gitlab/api/v4/user": (req) => {
+        seenAuthUrls.push(req.url);
+        expect(req.headers["private-token"] ?? req.headers["PRIVATE-TOKEN"]).toBe(
+          "glpat-test-desktop-token",
+        );
+        return {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: { id: 7, username: "alice", name: "Alice Dev" },
+        };
+      },
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/forms%2Fbuildpack%2Fxbk_vue_romulus/issues/144":
+        (req) => {
+          seenAuthUrls.push(req.url);
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: {
+              ...GITLAB_FIXTURE_ISSUE,
+              state: remoteState,
+              updated_at: remoteUpdatedAt,
+            },
+          };
+        },
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/312/issues/144": (
+        req,
+      ) => {
+        seenAuthUrls.push(req.url);
+        if (offlineMode) {
+          return { error: "network unreachable" };
+        }
+        return {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: {
+            ...GITLAB_FIXTURE_ISSUE,
+            state: remoteState,
+            updated_at: remoteUpdatedAt,
+          },
+        };
+      },
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/312/uploads/0123456789abcdef0123456789abcdef/demo.png":
+        () => ({
+          status: 200,
+          headers: { "content-type": "image/png" },
+          body: "PNG_IMAGE_BYTES_FIXTURE",
+        }),
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/312/uploads/fedcba9876543210fedcba9876543210/demo.mp4":
+        () => ({
+          status: 200,
+          headers: { "content-type": "video/mp4" },
+          body: GITLAB_SAMPLE_MP4,
+        }),
+    },
+  });
+
+  await app.waitFor("Work");
+
+  // 1. Configure GitLab in Settings dialog (test connection -> save -> token cleared)
+  await app.press("id:sidebar-open-prefs");
+  await app.waitFor("id:gitlab-settings-section");
+  await app.type("id:gitlab-instance-input", `${GITLAB_INSTANCE}/`);
+  await app.type("id:gitlab-token-input", "glpat-test-desktop-token");
+  await app.press("id:gitlab-test-btn");
+  await app.waitFor("Connected as @alice");
+
+  await app.press("id:gitlab-save-btn");
+  await app.waitFor("id:gitlab-connected-card");
+  await app.waitFor("Connected · @alice");
+  await app.press("id:appearance-done-btn");
+  await app.waitUntil(() => !app.shows("id:appearance-modal"));
+
+  // 2. Import from GitLab inside New Issue composer (with trailing slash & #note anchor)
+  await app.press("id:topbar-new-issue");
+  await app.waitFor("id:composer-import-gitlab-btn");
+  await app.press("id:composer-import-gitlab-btn");
+  await app.type("id:gitlab-url-input", `${GITLAB_ISSUE_URL}/?tab=notes#note_5`);
+  await app.press("id:gitlab-preview-btn");
+  await app.waitFor("id:gitlab-preview-card");
+  expect(app.value("id:issue-title-input")).toBe(
+    "示例组件切换大小写后显示未更新",
+  );
+
+  // User renames local title and writes separate local notes
+  await app.clear("id:issue-title-input");
+  await app.type("id:issue-title-input", "键盘大小写状态修复");
+  await app.type("id:issue-desc-input", "本地排查备注：先检查输入法焦点事件");
+  await app.press("id:issue-submit-btn");
+
+  // 3. Detail view displays BOTH local notes and GitLab original snapshot
+  await app.waitFor("id:gitlab-issue-content");
+  await app.waitFor("键盘大小写状态修复");
+  await app.waitFor("本地排查备注：先检查输入法焦点事件");
+  await app.waitFor("示例组件切换大小写后显示未更新");
+  await app.waitFor("forms/buildpack/xbk_vue_romulus #144");
+
+  // Toggle View raw and verify exact raw Markdown preserved verbatim
+  await app.press("id:gitlab-toggle-raw-btn");
+  await app.waitFor("id:gitlab-raw-markdown");
+  expect(app.texts().some((t) => t.includes("[关联记录](../issues/67)"))).toBe(
+    true,
+  );
+  await app.press("id:gitlab-toggle-raw-btn");
+  await app.waitFor("id:gitlab-markdown-view");
+
+  // Download MP4 video and verify native Video player + Save offline
+  // Wait for creation toast to dismiss so bottom floating ToastViewport never covers the button.
+  await app.waitUntil(() => !app.shows("Created PAY-48"), { timeout: 6000 });
+  await app.waitFor("id:gitlab-media-download-video");
+  await app.press("id:gitlab-media-download-video");
+  await app.waitFor("id:gitlab-video-player");
+  await app.press("id:gitlab-media-video >> id:gitlab-media-save-offline-btn");
+  await app.waitFor("Saved offline");
+
+  // 4. Refresh while online -> updates remote state to Closed without altering local title/notes
+  remoteState = "closed";
+  remoteUpdatedAt = "2026-12-30T10:00:00Z";
+  await app.press("id:gitlab-refresh-btn");
+  await app.waitFor("Closed");
+  await app.waitFor("键盘大小写状态修复");
+  await app.waitFor("本地排查备注：先检查输入法焦点事件");
+
+  // 5. Offline refresh fails gracefully while keeping cached body readable & allowing work logging
+  offlineMode = true;
+  await app.press("id:gitlab-refresh-btn");
+  await app.waitFor("id:gitlab-refresh-error");
+  await app.waitFor(
+    "Cannot reach GitLab right now — please check company Wi-Fi",
+  );
+  await app.waitFor("示例组件切换大小写后显示未更新");
+
+  // Log work hours while offline
+  await app.press("id:detail-log-progress");
+  await app.waitFor("id:log-activity-input");
+  await app.type("id:log-activity-input", "离线定位大小写切换问题");
+  await app.type("id:log-hours-input", "2");
+  await app.press("id:log-submit-btn");
+  await app.waitFor("2 h total");
+
+  // 6. Duplicate URL detection in New Issue composer offers "Open existing task" without creating duplicates
+  await app.press("label:Back");
+  await app.press("id:topbar-new-issue");
+  await app.press("id:composer-import-gitlab-btn");
+  await app.type("id:gitlab-url-input", GITLAB_ISSUE_URL);
+  await app.press("id:gitlab-preview-btn");
+  await app.waitFor("id:gitlab-duplicate-banner");
+  await app.press("id:gitlab-open-existing-btn");
+  await app.waitUntil(() => !app.shows("id:issue-composer-dialog"));
+  await app.waitFor("id:gitlab-issue-content");
+
+  // 7. Unlink removes only GitLab source while preserving local task and work logs
+  app.onDialog(() => "Unlink");
+  await app.press("id:gitlab-unlink-btn");
+  await app.waitUntil(() => !app.shows("id:gitlab-issue-content"));
+  await app.waitFor("键盘大小写状态修复");
+  await app.waitFor("2 h total");
+
+  // Verify every authenticated request targeted only the configured instance API
+  expect(seenAuthUrls.length).toBeGreaterThanOrEqual(3);
+  for (const u of seenAuthUrls) {
+    expect(u.startsWith(`${GITLAB_INSTANCE}/api/v4/`)).toBe(true);
+  }
+});
+
+test("desktop GitLab handles link-existing-task and error states (user 200 + project 404, 401, HTML login page)", async () => {
+  let issueRouteMode: "ok" | "404" | "401" | "html" = "404";
+
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1320,
+    height: 860,
+    network: {
+      "GET https://gitlab.example.com/gitlab/api/v4/user": {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: { id: 7, username: "alice", name: "Alice Dev" },
+      },
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/forms%2Fbuildpack%2Fxbk_vue_romulus/issues/144":
+        () => {
+          if (issueRouteMode === "404") {
+            return {
+              status: 404,
+              headers: { "content-type": "application/json" },
+              body: { message: "404 Project Not Found" },
+            };
+          }
+          if (issueRouteMode === "401") {
+            return {
+              status: 401,
+              headers: { "content-type": "application/json" },
+              body: { message: "401 Unauthorized" },
+            };
+          }
+          if (issueRouteMode === "html") {
+            return {
+              status: 200,
+              headers: { "content-type": "text/html" },
+              body: "<!DOCTYPE html><html><body>SSO Login</body></html>",
+            };
+          }
+          return {
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: GITLAB_FIXTURE_ISSUE,
+          };
+        },
+    },
+  });
+
+  // Connect GitLab account (user API succeeds)
+  await app.press("id:sidebar-open-prefs");
+  await app.type("id:gitlab-instance-input", GITLAB_INSTANCE);
+  await app.type("id:gitlab-token-input", "glpat-error-test");
+  await app.press("id:gitlab-save-btn");
+  await app.waitFor("id:gitlab-connected-card");
+  await app.press("id:appearance-done-btn");
+
+  // Open existing demo issue PAY-42 and open Link GitLab Issue from detail more menu
+  await app.press("修复支付后订单状态不刷新");
+  await app.waitFor("id:detail-more-menu");
+  await app.press("id:detail-more-menu");
+  await app.press("text:Link GitLab Issue");
+  await app.waitFor("id:gitlab-link-modal");
+
+  // User succeeded (200) but project returns 404 -> clear project/issue not found error
+  await app.type("id:gitlab-url-input", GITLAB_ISSUE_URL);
+  await app.press("id:gitlab-preview-btn");
+  await app.waitFor("id:gitlab-preview-error");
+  await app.waitFor(
+    "Issue not found or no view permission (404) — check instance subpath, project path, and IID",
+  );
+
+  // 401 -> shows Open Settings entry
+  issueRouteMode = "401";
+  await app.press("id:gitlab-preview-btn");
+  await app.waitFor(
+    "Access Token invalid or expired (401) — update credentials in Settings",
+  );
+  await app.waitFor("id:gitlab-preview-open-settings-btn");
+
+  // 200 HTML SSO login page -> rejected as non-API HTML
+  issueRouteMode = "html";
+  await app.press("id:gitlab-preview-btn");
+  await app.waitFor(
+    "GitLab returned a login webpage instead of API JSON — check network auth or instance URL",
+  );
+
+  // Recover to 200 JSON and link existing task without overwriting its title
+  issueRouteMode = "ok";
+  await app.press("id:gitlab-preview-btn");
+  await app.waitFor("id:gitlab-preview-card");
+  await app.press("id:gitlab-confirm-link-btn");
+  await app.waitUntil(() => !app.shows("id:gitlab-link-modal"));
+
+  await app.waitFor("id:gitlab-issue-content");
+  await app.waitFor("修复支付后订单状态不刷新");
+  await app.waitFor("示例组件切换大小写后显示未更新");
+});

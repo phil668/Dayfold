@@ -1,4 +1,16 @@
-import { platform, Text, View } from "nsh";
+import { cleanup, platform, signal, Text, View } from "nsh";
+import {
+  clearGitLabMediaCacheCommand,
+  disconnectGitLabCommand,
+  formatByteSize,
+  gitlabCacheStats,
+  gitlabConfig,
+  isGitLabConnected,
+  reloadGitLabConfig,
+  saveGitLabCredentialsCommand,
+  testGitLabConnectionCommand,
+  type ParsedGitLabError,
+} from "../gitlab";
 import {
   currentAppearance,
   currentCloudSyncState,
@@ -19,11 +31,15 @@ import {
   type GlobalShortcutChoice,
 } from "../store";
 import {
+  animateLayout,
   Button,
   Checkbox,
   ChoiceCardGroup,
+  confirmAction,
   Dialog,
+  Field,
   Icon,
+  Input,
   isMobileUI,
   Select,
 } from "../ui";
@@ -79,8 +95,272 @@ function MiniThemePreview(props: { mode: AppearanceMode }) {
   );
 }
 
+function GitLabDesktopSettingsSection() {
+  reloadGitLabConfig();
+  const initialCfg = gitlabConfig();
+  const editingCreds = signal<boolean>(!isGitLabConnected());
+  const instanceUrl = signal<string>(initialCfg.instanceBaseUrl);
+  const token = signal<string>("");
+  const testing = signal<boolean>(false);
+  const saving = signal<boolean>(false);
+  const feedback = signal<{ ok: boolean; text: string } | null>(null);
+  const lastError = signal<ParsedGitLabError | null>(null);
+
+  cleanup(() => {
+    // Immediately clear sensitive token from TSX memory when dialog closes.
+    token.set("");
+  });
+
+  const handleInstanceChange = (nextUrl: string) => {
+    if (nextUrl.trim() !== instanceUrl().trim()) {
+      // Never carry an entered token over to a different GitLab instance URL.
+      token.set("");
+    }
+    instanceUrl.set(nextUrl);
+    feedback.set(null);
+    lastError.set(null);
+  };
+
+  const handleTest = async () => {
+    testing.set(true);
+    feedback.set(null);
+    lastError.set(null);
+    const res = await testGitLabConnectionCommand(instanceUrl(), token());
+    testing.set(false);
+    if (res.ok) {
+      feedback.set({ ok: true, text: t("gitlab.testOk", { user: res.username }) });
+    } else {
+      lastError.set(res.error);
+      feedback.set({ ok: false, text: res.error.message });
+    }
+  };
+
+  const handleSave = async () => {
+    saving.set(true);
+    feedback.set(null);
+    lastError.set(null);
+    const rawToken = token();
+    const res = await saveGitLabCredentialsCommand(instanceUrl(), rawToken);
+    saving.set(false);
+    if (res.ok) {
+      token.set("");
+      animateLayout();
+      editingCreds.set(false);
+      feedback.set(null);
+    } else {
+      lastError.set(res.error);
+      feedback.set({ ok: false, text: res.error.message });
+    }
+  };
+
+  const handleDisconnect = async () => {
+    const ok = await confirmAction({
+      title: t("gitlab.disconnectConfirmTitle"),
+      description: t("gitlab.disconnectConfirmDesc"),
+      confirmLabel: t("gitlab.disconnectBtn"),
+      cancelLabel: t("common.cancel"),
+      destructive: true,
+    });
+    if (ok) {
+      token.set("");
+      disconnectGitLabCommand();
+      animateLayout();
+      instanceUrl.set("");
+      editingCreds.set(true);
+      feedback.set(null);
+      lastError.set(null);
+    }
+  };
+
+  const stats = () => gitlabCacheStats();
+
+  return (
+    <View
+      testID="gitlab-settings-section"
+      class="gap-3 border-t border-border-line pt-4"
+    >
+      <View class="gap-0.5">
+        <Text class="text-xs font-semibold text-text-secondary">
+          {t("gitlab.section")}
+        </Text>
+        <Text class="text-xs text-muted-foreground">
+          {t("gitlab.settingsSubtitle")}
+        </Text>
+      </View>
+
+      <If
+        when={isGitLabConnected() && !editingCreds()}
+        else={
+          <View class="gap-3 rounded-(--radius) border border-border-subtle bg-surface-subtle p-3">
+            <Field label={t("gitlab.instanceUrlLabel")}>
+              <Input
+                size="sm"
+                keyboardType="url"
+                placeholder={t("gitlab.instanceUrlPlaceholder")}
+                accessibilityLabel={t("gitlab.instanceUrlLabel")}
+                value={instanceUrl()}
+                testID="gitlab-instance-input"
+                onChange={handleInstanceChange}
+              />
+            </Field>
+
+            <Field label={t("gitlab.tokenLabel")}>
+              <Input
+                size="sm"
+                masked
+                placeholder={t("gitlab.tokenPlaceholder")}
+                accessibilityLabel={t("gitlab.tokenLabel")}
+                value={token()}
+                testID="gitlab-token-input"
+                onChange={(val) => {
+                  token.set(val);
+                  feedback.set(null);
+                  lastError.set(null);
+                }}
+              />
+            </Field>
+
+            <If when={feedback()}>
+              {(fb) => (
+                <Text
+                  testID="gitlab-settings-feedback"
+                  class={`text-xs leading-4 ${
+                    fb().ok ? "text-success" : "text-destructive"
+                  }`}
+                >
+                  {fb().text}
+                </Text>
+              )}
+            </If>
+
+            <View class="flex-row flex-wrap items-center justify-between gap-2">
+              <If when={isGitLabConnected()}>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  label={t("common.cancel")}
+                  onPress={() => {
+                    token.set("");
+                    instanceUrl.set(gitlabConfig().instanceBaseUrl);
+                    editingCreds.set(false);
+                    feedback.set(null);
+                  }}
+                />
+              </If>
+              <View class="ml-auto flex-row items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="xs"
+                  label={
+                    testing() ? t("gitlab.testingBtn") : t("gitlab.testBtn")
+                  }
+                  disabled={
+                    testing() ||
+                    saving() ||
+                    !instanceUrl().trim() ||
+                    !token().trim()
+                  }
+                  testID="gitlab-test-btn"
+                  onPress={() => {
+                    void handleTest();
+                  }}
+                />
+                <Button
+                  variant="primary"
+                  size="xs"
+                  label={saving() ? t("gitlab.savingBtn") : t("gitlab.saveBtn")}
+                  disabled={
+                    testing() ||
+                    saving() ||
+                    !instanceUrl().trim() ||
+                    !token().trim()
+                  }
+                  testID="gitlab-save-btn"
+                  onPress={() => {
+                    void handleSave();
+                  }}
+                />
+              </View>
+            </View>
+          </View>
+        }
+      >
+        <View
+          testID="gitlab-connected-card"
+          class="gap-2.5 rounded-(--radius) border border-border-subtle bg-surface-subtle px-3 py-2.5"
+        >
+          <View class="flex-row items-center justify-between gap-3">
+            <View class="flex-1 min-w-0 gap-0.5">
+              <View class="flex-row items-center gap-1.5">
+                <Icon name="git-branch" size="xs" tone="success" />
+                <Text class="truncate text-xs font-semibold text-success">
+                  {t("gitlab.statusConnected", {
+                    user: gitlabConfig().username,
+                  })}
+                </Text>
+              </View>
+              <Text class="truncate font-mono text-xs text-muted-foreground">
+                {gitlabConfig().instanceBaseUrl}
+              </Text>
+            </View>
+
+            <View class="flex-row items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="xs"
+                icon="key-round"
+                label={t("gitlab.replaceCredsBtn")}
+                testID="gitlab-replace-creds-btn"
+                onPress={() => {
+                  instanceUrl.set(gitlabConfig().instanceBaseUrl);
+                  token.set("");
+                  feedback.set(null);
+                  editingCreds.set(true);
+                }}
+              />
+              <Button
+                variant="ghost"
+                size="xs"
+                label={t("gitlab.disconnectBtn")}
+                testID="gitlab-disconnect-btn"
+                onPress={() => {
+                  void handleDisconnect();
+                }}
+              />
+            </View>
+          </View>
+        </View>
+      </If>
+
+      {/* Local Media Cache Summary & Cleanup */}
+      <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border-subtle bg-surface-subtle px-3 py-2">
+        <View class="flex-1 min-w-0">
+          <Text class="text-xs font-medium text-text-secondary">
+            {t("gitlab.cacheSection")}
+          </Text>
+          <Text class="text-xs text-muted-foreground tabular-nums">
+            {t("gitlab.cacheSummary", {
+              cacheCount: stats().cacheCount,
+              cacheSize: formatByteSize(stats().cacheBytes),
+              offlineCount: stats().offlineCount,
+              offlineSize: formatByteSize(stats().offlineBytes),
+            })}
+          </Text>
+        </View>
+        <Button
+          variant="outline"
+          size="xs"
+          label={t("gitlab.clearCacheBtn")}
+          testID="gitlab-clear-cache-btn"
+          onPress={() => clearGitLabMediaCacheCommand(true)}
+        />
+      </View>
+    </View>
+  );
+}
+
 /**
- * Settings dialog: Appearance, Language, Desktop Shortcut, Daily Reminder, and Built-in Cloud Sync.
+ * Settings dialog: Appearance, Language, Desktop Shortcut, Daily Reminder, Cloud Sync, and GitLab.
  */
 export function AppearanceModal() {
   return (
@@ -298,6 +578,9 @@ export function AppearanceModal() {
               />
             </View>
           </View>
+
+          {/* Private GitLab Read-Only Integration */}
+          <GitLabDesktopSettingsSection />
         </View>
       </If>
     </Dialog>

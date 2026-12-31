@@ -525,6 +525,169 @@ pub struct WorkspaceSnapshot {
     pub appearance: String,
     /// Persisted UI language preference: `"system"`, `"zh-CN"`, `"zh-TW"`, or `"en"`.
     pub language: String,
+    /// Lightweight active GitLab Issue link summaries (full `description_md` is loaded on demand).
+    pub gitlab_links: Vec<GitLabIssueLinkSummary>,
+}
+
+/// Local-only GitLab connection metadata (token is stored exclusively in Apple Keychain).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct GitLabConfigState {
+    /// Configured normalized HTTPS GitLab instance base URL (empty when disconnected).
+    pub instance_base_url: String,
+    /// Authenticated GitLab username (`username`).
+    pub username: String,
+    /// Authenticated GitLab display name (`name`).
+    pub display_name: String,
+    /// ISO-8601 timestamp when credentials were last saved.
+    pub connected_at: String,
+    /// Whether this device's Keychain currently holds a token for this instance and user.
+    pub has_token: bool,
+}
+
+/// Lightweight GitLab link metadata exposed in `WorkspaceSnapshot` (excludes long Markdown body).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct GitLabIssueLinkSummary {
+    /// Stable link UUID.
+    pub id: String,
+    /// Linked Dayfold issue UUID.
+    pub issue_id: String,
+    /// Normalized GitLab instance base URL.
+    pub instance_base_url: String,
+    /// Numeric GitLab project ID.
+    pub project_id: i64,
+    /// Project-scoped GitLab issue IID.
+    pub iid: i64,
+    /// Decoded GitLab project path (`"forms/buildpack/xbk_vue_romulus"`).
+    pub project_path: String,
+    /// Canonical GitLab issue web URL.
+    pub web_url: String,
+    /// Remote issue state (`"opened"` or `"closed"`).
+    pub remote_state: String,
+    /// Local ISO-8601 timestamp of the latest successful fetch from GitLab.
+    pub fetched_at: String,
+}
+
+/// Full GitLab Issue source snapshot linked to a Dayfold task (loaded on demand for detail view).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct GitLabIssueLinkRecord {
+    /// Stable link UUID.
+    pub id: String,
+    /// Linked Dayfold issue UUID.
+    pub issue_id: String,
+    /// Normalized GitLab instance base URL.
+    pub instance_base_url: String,
+    /// Numeric GitLab project ID.
+    pub project_id: i64,
+    /// Project-scoped GitLab issue IID.
+    pub iid: i64,
+    /// Decoded GitLab project path.
+    pub project_path: String,
+    /// Canonical GitLab issue web URL.
+    pub web_url: String,
+    /// Unmodified remote GitLab title.
+    pub remote_title: String,
+    /// Unmodified raw GitLab Markdown description (`None` when GitLab returned null).
+    pub description_md: Option<String>,
+    /// Remote issue state (`"opened"` or `"closed"`).
+    pub remote_state: String,
+    /// Remote `updated_at` ISO-8601 timestamp from GitLab.
+    pub remote_updated_at: String,
+    /// Remote GitLab labels.
+    pub remote_labels: Vec<String>,
+    /// Remote GitLab assignees.
+    pub remote_assignees: Vec<String>,
+    /// Local ISO-8601 timestamp of the latest successful fetch from GitLab.
+    pub fetched_at: String,
+    /// Local ISO-8601 creation timestamp.
+    pub created_at: String,
+    /// Local ISO-8601 update timestamp.
+    pub updated_at: String,
+    /// Monotonic sync version.
+    pub sync_version: i32,
+}
+
+/// Input payload for creating, linking, or refreshing a GitLab Issue source snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct GitLabIssueLinkInput {
+    /// Normalized GitLab instance base URL.
+    pub instance_base_url: String,
+    /// Numeric GitLab project ID.
+    pub project_id: i64,
+    /// Project-scoped GitLab issue IID.
+    pub iid: i64,
+    /// Decoded GitLab project path.
+    pub project_path: String,
+    /// Canonical GitLab issue web URL.
+    pub web_url: String,
+    /// Unmodified remote GitLab title.
+    pub remote_title: String,
+    /// Unmodified raw GitLab Markdown description (`None` when GitLab returned null).
+    pub description_md: Option<String>,
+    /// Remote issue state (`"opened"` or `"closed"`).
+    pub remote_state: String,
+    /// Remote `updated_at` ISO-8601 timestamp.
+    pub remote_updated_at: String,
+    /// Remote GitLab labels.
+    pub remote_labels: Vec<String>,
+    /// Remote GitLab assignees.
+    pub remote_assignees: Vec<String>,
+    /// Local ISO-8601 timestamp when fetched.
+    pub fetched_at: String,
+}
+
+/// Existing Dayfold task that is already linked to a given GitLab Issue.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct GitLabDuplicateMatch {
+    /// Existing Dayfold issue UUID.
+    pub issue_id: String,
+    /// Existing Dayfold issue identifier (`"PAY-42"`).
+    pub issue_identifier: String,
+    /// Existing Dayfold issue title.
+    pub issue_title: String,
+    /// Existing active link UUID.
+    pub link_id: String,
+}
+
+/// Local-only cached or saved-offline GitLab media attachment index entry (never synced).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct GitLabMediaCacheRecord {
+    /// Deterministic SHA-256 cache key.
+    pub cache_key: String,
+    /// Normalized GitLab instance base URL.
+    pub instance_base_url: String,
+    /// Numeric GitLab project ID.
+    pub project_id: i64,
+    /// Upload resource path (`<secret>/<filename>`).
+    pub resource_path: String,
+    /// Display filename.
+    pub filename: String,
+    /// Verified MIME type.
+    pub mime_type: String,
+    /// File size in bytes.
+    pub size_bytes: i64,
+    /// Local filesystem path on this device.
+    pub local_path: String,
+    /// `file://` URI ready for NSH `<Image>` / `<Video>`.
+    pub file_url: String,
+    /// Whether explicitly saved for persistent offline viewing.
+    pub pinned_offline: bool,
+    /// ISO-8601 last access timestamp for LRU eviction.
+    pub last_accessed_at: String,
+    /// Whether the underlying file currently exists on disk.
+    pub exists_on_disk: bool,
+}
+
+/// Local media cache storage usage summary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsObject)]
+pub struct GitLabMediaCacheStats {
+    /// Number of temporary cached files.
+    pub cache_count: i32,
+    /// Total bytes of temporary cached files.
+    pub cache_bytes: i64,
+    /// Number of explicitly saved offline files.
+    pub offline_count: i32,
+    /// Total bytes of explicitly saved offline files.
+    pub offline_bytes: i64,
 }
 
 /// Summary returned after merging a remote multi-device sync payload into local SQLite.
@@ -542,6 +705,10 @@ pub struct SyncMergeReport {
     pub applied_ideas: i32,
     /// Number of remote work log rows inserted or updated locally.
     pub applied_logs: i32,
+    /// Number of remote GitLab Issue link rows inserted or updated locally.
+    pub applied_gitlab_links: i32,
+    /// Number of duplicate GitLab Issue link conflicts resolved deterministically while preserving both local tasks.
+    pub resolved_gitlab_conflicts: i32,
     /// Total rows applied across all synced entities.
     pub total_applied: i32,
 }

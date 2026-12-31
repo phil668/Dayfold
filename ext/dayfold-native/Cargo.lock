@@ -321,11 +321,13 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "nsh-core",
+ "percent-encoding",
  "roxmltree",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+ "url",
  "uuid",
  "zip",
 ]

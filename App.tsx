@@ -22,6 +22,11 @@ import trayIcon from "./assets/tray-icon.svg";
 import { AppearanceModal } from "./src/components/AppearanceModal";
 import { DailyRail, MobileDailySheet } from "./src/components/DailyRail";
 import {
+  GitLabImagePreviewModal,
+  GitLabLinkModal,
+} from "./src/components/GitLabIssueContent";
+import { cleanupIncompleteGitLabMedia } from "./src/gitlab";
+import {
   IdeaComposerModal,
   IdeaImagePreviewModal,
 } from "./src/components/IdeaComposerModal";
@@ -613,6 +618,8 @@ export function DayfoldApp() {
         navigateTo("month");
       } else if (target === "new-issue") {
         openNewIssueModal("todo");
+      } else if (target === "settings") {
+        openAppearanceModal();
       }
     };
     try {
@@ -631,6 +638,7 @@ export function DayfoldApp() {
   effect(() => {
     const cfg = currentCloudSyncConfig();
     wakeCount();
+    cleanupIncompleteGitLabMedia();
     if (
       isIsolatedTestEnv() ||
       !cfg.autoSync ||
@@ -909,6 +917,8 @@ export function DayfoldApp() {
       {/* Modals, Composers & Notifications */}
       <AppearanceModal />
       <IssueComposerModal />
+      <GitLabLinkModal />
+      <GitLabImagePreviewModal />
       <IdeaComposerModal />
       <IdeaImagePreviewModal />
       <LogComposerModal />

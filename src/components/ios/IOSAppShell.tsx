@@ -18,11 +18,19 @@ import {
   type NavStackState,
 } from "nsh/base";
 import {
+  copyGitLabLinkCommand,
+  openGitLabLinkModal,
+  openSafeExternalUrl,
+  refreshGitLabIssueCommand,
+  unlinkGitLabIssueCommand,
+} from "../../gitlab";
+import {
   activeCycle,
   activeIdeasCount,
   currentPriorityFilter,
   cycleById,
   deleteIssueCommand,
+  gitlabLinkSummaryForIssue,
   issues,
   LEAVE_WORK_ITEM_ID,
   monthPreview,
@@ -56,6 +64,10 @@ import {
 } from "../../ui";
 import { impactHaptic, isTabletLayout, selectionHaptic } from "../../ui/platform";
 import { IOSGroupedRow, IOSGroupedSection, IOS_SYMBOLS } from "../../ui/ios";
+import {
+  GitLabImagePreviewModal,
+  GitLabLinkModal,
+} from "../GitLabIssueContent";
 import { IOSCollectionDetailView, IOSCyclesView, IOSProjectsView } from "./IOSCollectionsView";
 import { IOSDailyDetailSheet } from "./IOSDailySummary";
 import {
@@ -85,7 +97,7 @@ export type IOSRoute =
   | { kind: "project"; projectId: string }
   | { kind: "cycle"; cycleId: string }
   | { kind: "settings" }
-  | { kind: "settingsSub"; section: "appearance" | "language" };
+  | { kind: "settingsSub"; section: "appearance" | "language" | "gitlab" };
 
 // Persistent module-level native navigation stacks:
 // Each iPhone tab mounts lazily on first visit (so UIKit computes exact Large Title safe-area insets)
@@ -372,9 +384,23 @@ function renderIOSRoute(route: IOSRoute, nav: NavStackState<IOSRoute>) {
       if (ok) deleteIssueCommand(cur.id);
     };
 
+    const handleUnlinkGitLab = async (issueId: string, iid: number) => {
+      const ok = await confirmAction({
+        title: t("gitlab.unlinkConfirmTitle", { iid }),
+        description: t("gitlab.unlinkConfirmDesc"),
+        confirmLabel: t("gitlab.unlinkBtn"),
+        cancelLabel: t("common.cancel"),
+        destructive: true,
+      });
+      if (ok) {
+        unlinkGitLabIssueCommand(issueId);
+      }
+    };
+
     const rightItems = (): HeaderItem[] => {
       const cur = curIssue();
       if (!cur) return [];
+      const linked = gitlabLinkSummaryForIssue(cur.id);
       return [
         {
           key: "issue-more",
@@ -391,6 +417,46 @@ function renderIOSRoute(route: IOSRoute, nav: NavStackState<IOSRoute>) {
               symbol: IOS_SYMBOLS.edit,
               onSelect: () => openEditIssueModal(cur.id),
             },
+            {
+              label: linked
+                ? t("gitlab.replaceLinkAction")
+                : t("gitlab.linkExistingAction"),
+              symbol: IOS_SYMBOLS.link,
+              onSelect: () => openGitLabLinkModal(cur.id),
+            },
+            ...(linked
+              ? [
+                  {
+                    label: t("gitlab.refreshBtn"),
+                    symbol: IOS_SYMBOLS.sync,
+                    onSelect: () => {
+                      void refreshGitLabIssueCommand(cur.id);
+                    },
+                  },
+                  {
+                    label: t("gitlab.copyLink"),
+                    symbol: IOS_SYMBOLS.copy,
+                    onSelect: () => {
+                      void copyGitLabLinkCommand(linked.webUrl);
+                    },
+                  },
+                  {
+                    label: t("gitlab.openInGitLab"),
+                    symbol: IOS_SYMBOLS.safari,
+                    onSelect: () => {
+                      void openSafeExternalUrl(linked.webUrl);
+                    },
+                  },
+                  {
+                    label: t("gitlab.unlinkBtn"),
+                    symbol: IOS_SYMBOLS.unlink,
+                    destructive: true,
+                    onSelect: () => {
+                      void handleUnlinkGitLab(cur.id, linked.iid);
+                    },
+                  },
+                ]
+              : []),
             {
               label: t("issue.propStatus"),
               inline: true,
@@ -527,7 +593,9 @@ function renderIOSRoute(route: IOSRoute, nav: NavStackState<IOSRoute>) {
       title={
         route.section === "appearance"
           ? t("ios.settingsAppearanceMode")
-          : t("ios.settingsLanguage")
+          : route.section === "language"
+            ? t("ios.settingsLanguage")
+            : t("gitlab.section")
       }
       headerLargeTitle={false}
       headerShadowVisible={false}
@@ -938,6 +1006,8 @@ export function IOSAppShell() {
       {/* Native iOS Modal Sheets (pageSheet on iPhone, formSheet on iPad) */}
       <IOSLogComposerSheet />
       <IOSIssueComposerSheet />
+      <GitLabLinkModal />
+      <GitLabImagePreviewModal />
       <IOSIdeaComposerSheet />
       <IOSIdeaImagePreviewSheet />
       <IOSProjectSheet />

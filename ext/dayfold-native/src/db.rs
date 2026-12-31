@@ -9,11 +9,14 @@ use chrono::Local;
 use rusqlite::{Connection, OptionalExtension, backup::Backup, params};
 use uuid::Uuid;
 
+use crate::gitlab::{keychain as gitlab_keychain, media as gitlab_media};
 use crate::models::{
-    CycleInput, CycleRecord, ExportHistoryRecord, ExportRowPreview, IdeaChecklistItem,
-    IdeaImageAttachment, IdeaInput, IdeaRecord, IssueInput, IssueRecord, LabelRecord,
-    LogValidation, MonthPreview, ProjectInput, ProjectRecord, SyncMergeReport, TemplateSummary,
-    WorkLogInput, WorkLogRecord, WorkspaceSnapshot,
+    CycleInput, CycleRecord, ExportHistoryRecord, ExportRowPreview, GitLabConfigState,
+    GitLabDuplicateMatch, GitLabIssueLinkInput, GitLabIssueLinkRecord, GitLabIssueLinkSummary,
+    GitLabMediaCacheRecord, GitLabMediaCacheStats, IdeaChecklistItem, IdeaImageAttachment,
+    IdeaInput, IdeaRecord, IssueInput, IssueRecord, LabelRecord, LogValidation, MonthPreview,
+    ProjectInput, ProjectRecord, SyncMergeReport, TemplateSummary, WorkLogInput, WorkLogRecord,
+    WorkspaceSnapshot,
 };
 use crate::xlsm::{
     DEFAULT_WORK_TYPES, ParsedWorkbook, XlsmRowToWrite, load_workbook, minutes_to_hours_text,
@@ -527,6 +530,77 @@ impl Database {
             tx.commit()
                 .map_err(|e| format!("提交灵感表迁移 V6 失败：{e}"))?;
         }
+
+        let applied_v7: Option<i32> = self
+            .conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = 7",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("读取迁移记录 V7 失败：{e}"))?;
+        if applied_v7.is_none() {
+            let tx = self
+                .conn
+                .transaction()
+                .map_err(|e| format!("开启 GitLab 关联迁移事务 V7 失败：{e}"))?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS gitlab_issue_links (
+                    id TEXT PRIMARY KEY,
+                    issue_id TEXT NOT NULL,
+                    instance_base_url TEXT NOT NULL,
+                    project_id INTEGER NOT NULL,
+                    iid INTEGER NOT NULL,
+                    project_path TEXT NOT NULL,
+                    web_url TEXT NOT NULL,
+                    remote_title TEXT NOT NULL,
+                    description_md TEXT,
+                    remote_state TEXT NOT NULL DEFAULT 'opened',
+                    remote_updated_at TEXT NOT NULL DEFAULT '',
+                    remote_labels_json TEXT NOT NULL DEFAULT '[]',
+                    remote_assignees_json TEXT NOT NULL DEFAULT '[]',
+                    fetched_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    sync_version INTEGER NOT NULL DEFAULT 1,
+                    deleted_at TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_gitlab_links_active_issue
+                    ON gitlab_issue_links(issue_id)
+                    WHERE deleted_at IS NULL;
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_gitlab_links_active_remote
+                    ON gitlab_issue_links(instance_base_url, project_id, iid)
+                    WHERE deleted_at IS NULL;
+                CREATE INDEX IF NOT EXISTS idx_gitlab_links_active_web_url
+                    ON gitlab_issue_links(web_url)
+                    WHERE deleted_at IS NULL;
+
+                CREATE TABLE IF NOT EXISTS gitlab_media_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    instance_base_url TEXT NOT NULL,
+                    project_id INTEGER NOT NULL,
+                    resource_path TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    local_path TEXT NOT NULL,
+                    pinned_offline INTEGER NOT NULL DEFAULT 0,
+                    last_accessed_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_gitlab_media_cache_lru
+                    ON gitlab_media_cache(pinned_offline, last_accessed_at ASC);",
+            )
+            .map_err(|e| format!("创建 GitLab 关联与媒体缓存表 V7 失败：{e}"))?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)",
+                params![now_iso()],
+            )
+            .map_err(|e| format!("写入迁移记录 V7 失败：{e}"))?;
+            tx.commit()
+                .map_err(|e| format!("提交 GitLab 关联迁移 V7 失败：{e}"))?;
+        }
         Ok(())
     }
 
@@ -646,7 +720,15 @@ impl Database {
             .map_err(|e| format!("开启清空工作区事务失败：{e}"))?;
         tx.execute_batch("DELETE FROM issue_labels; DELETE FROM timesheet_mappings;")
             .map_err(|e| format!("清理关联关系失败：{e}"))?;
-        for table in ["work_logs", "ideas", "issues", "cycles", "labels", "projects"] {
+        for table in [
+            "gitlab_issue_links",
+            "work_logs",
+            "ideas",
+            "issues",
+            "cycles",
+            "labels",
+            "projects",
+        ] {
             let sql = format!(
                 "UPDATE {table}
                  SET deleted_at = ?1, updated_at = ?1, sync_version = sync_version + 1
@@ -657,6 +739,8 @@ impl Database {
         }
         tx.commit()
             .map_err(|e| format!("提交清空工作区事务失败：{e}"))?;
+
+        let _ = self.prune_unreferenced_media_cache();
 
         self.set_setting("initialized", "empty")?;
         self.set_setting("default_labels_seeded", "0")?;
@@ -795,7 +879,8 @@ impl Database {
     fn clear_domain_tables(&mut self) -> Result<(), String> {
         self.conn
             .execute_batch(
-                "DELETE FROM issue_labels;
+                "DELETE FROM gitlab_issue_links;
+                 DELETE FROM issue_labels;
                  DELETE FROM labels;
                  DELETE FROM ideas;
                  DELETE FROM work_logs;
@@ -804,7 +889,9 @@ impl Database {
                  DELETE FROM timesheet_mappings;
                  DELETE FROM projects;",
             )
-            .map_err(|e| format!("清理工作区数据失败：{e}"))
+            .map_err(|e| format!("清理工作区数据失败：{e}"))?;
+        let _ = self.prune_unreferenced_media_cache();
+        Ok(())
     }
 
     fn seed_demo_data(&mut self) -> Result<(), String> {
@@ -1363,6 +1450,7 @@ impl Database {
             .get_setting("language")?
             .filter(|v| matches!(v.as_str(), "system" | "zh-CN" | "zh-TW" | "en"))
             .unwrap_or_else(|| "en".to_string());
+        let gitlab_links = self.list_gitlab_link_summaries()?;
 
         Ok(WorkspaceSnapshot {
             storage_dir: self.root_dir.to_string_lossy().to_string(),
@@ -1380,6 +1468,7 @@ impl Database {
             systems: systems_set,
             appearance,
             language,
+            gitlab_links,
         })
     }
 
@@ -1968,6 +2057,12 @@ impl Database {
             .transaction()
             .map_err(|e| format!("开启删除项目事务失败：{e}"))?;
         tx.execute(
+            "UPDATE gitlab_issue_links SET deleted_at = ?1, updated_at = ?1, sync_version = sync_version + 1
+             WHERE deleted_at IS NULL AND issue_id IN (SELECT id FROM issues WHERE project_id = ?2)",
+            params![now, id],
+        )
+        .map_err(|e| format!("软删除项目 GitLab 关联失败：{e}"))?;
+        tx.execute(
             "UPDATE work_logs SET deleted_at = ?1, updated_at = ?1, sync_version = sync_version + 1
              WHERE deleted_at IS NULL AND (project_id = ?2 OR issue_id IN (SELECT id FROM issues WHERE project_id = ?2))",
             params![now, id],
@@ -1987,6 +2082,7 @@ impl Database {
             )
             .map_err(|e| format!("删除项目失败：{e}"))?;
         tx.commit().map_err(|e| format!("提交删除项目失败：{e}"))?;
+        let _ = self.prune_unreferenced_media_cache();
         Ok(changed > 0)
     }
 
@@ -2381,6 +2477,11 @@ impl Database {
             .transaction()
             .map_err(|e| format!("开启删除任务事务失败：{e}"))?;
         tx.execute(
+            "UPDATE gitlab_issue_links SET deleted_at = ?1, updated_at = ?1, sync_version = sync_version + 1 WHERE issue_id = ?2 AND deleted_at IS NULL",
+            params![now, id],
+        )
+        .map_err(|e| format!("软删除任务 GitLab 关联失败：{e}"))?;
+        tx.execute(
             "UPDATE work_logs SET deleted_at = ?1, updated_at = ?1, sync_version = sync_version + 1 WHERE issue_id = ?2 AND deleted_at IS NULL",
             params![now, id],
         )
@@ -2392,6 +2493,7 @@ impl Database {
             )
             .map_err(|e| format!("软删除任务失败：{e}"))?;
         tx.commit().map_err(|e| format!("提交删除任务失败：{e}"))?;
+        let _ = self.prune_unreferenced_media_cache();
         Ok(changed > 0)
     }
 
@@ -3301,8 +3403,57 @@ impl Database {
                 .map_err(|e| format!("解析同步灵感失败：{e}"))?
         };
 
+        let gitlab_issue_links: Vec<SyncGitLabIssueLinkRow> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT id, issue_id, instance_base_url, project_id, iid, project_path, web_url,
+                            remote_title, description_md, remote_state, remote_updated_at,
+                            remote_labels_json, remote_assignees_json, fetched_at,
+                            created_at, updated_at, sync_version, deleted_at
+                     FROM gitlab_issue_links",
+                )
+                .map_err(|e| format!("导出同步 GitLab 关联失败：{e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(SyncGitLabIssueLinkRow {
+                        id: r.get(0)?,
+                        issue_id: r.get(1)?,
+                        instance_base_url: r.get(2)?,
+                        project_id: r.get(3)?,
+                        iid: r.get(4)?,
+                        project_path: r.get(5)?,
+                        web_url: r.get(6)?,
+                        remote_title: r.get(7)?,
+                        description_md: r.get(8)?,
+                        remote_state: r.get(9)?,
+                        remote_updated_at: r.get(10)?,
+                        remote_labels_json: r.get(11)?,
+                        remote_assignees_json: r.get(12)?,
+                        fetched_at: r.get(13)?,
+                        created_at: r.get(14)?,
+                        updated_at: r.get(15)?,
+                        sync_version: r.get(16)?,
+                        deleted_at: r.get(17)?,
+                    })
+                })
+                .map_err(|e| format!("读取同步 GitLab 关联失败：{e}"))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("解析同步 GitLab 关联失败：{e}"))?
+        };
+
+        let persisted_v2 = self
+            .get_setting("sync_schema_version")?
+            .as_deref()
+            == Some("2");
+        let schema_version = if persisted_v2 || !gitlab_issue_links.is_empty() {
+            2
+        } else {
+            1
+        };
+
         let payload = SyncPayload {
-            schema_version: 1,
+            schema_version,
             exported_at: now_iso(),
             projects,
             cycles,
@@ -3311,15 +3462,17 @@ impl Database {
             issue_labels,
             ideas,
             work_logs,
+            gitlab_issue_links,
         };
         serde_json::to_string(&payload).map_err(|e| format!("序列化同步数据包失败：{e}"))
     }
 
-    /// Merges a remote JSON `SyncPayload` into SQLite using per-record LWW (`updated_at`, `sync_version`).
+    /// Merges a remote JSON `SyncPayload` (v1 or v2) into SQLite using per-record LWW (`updated_at`, `sync_version`)
+    /// and deterministic unique-key conflict resolution for GitLab Issue links.
     pub fn merge_sync_payload_json(&mut self, payload_json: &str) -> Result<SyncMergeReport, String> {
         let payload: SyncPayload =
             serde_json::from_str(payload_json).map_err(|e| format!("解析云端同步数据包失败：{e}"))?;
-        if payload.schema_version != 1 {
+        if payload.schema_version != 1 && payload.schema_version != 2 {
             return Err(format!(
                 "不支持的同步数据格式版本：v{}",
                 payload.schema_version
@@ -3678,6 +3831,220 @@ impl Database {
             }
         }
 
+        let mut applied_gitlab_links = 0_i32;
+        let mut resolved_gitlab_conflicts = 0_i32;
+        if payload.schema_version >= 2 || !payload.gitlab_issue_links.is_empty() {
+            tx.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES ('sync_schema_version', '2', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = '2', updated_at = excluded.updated_at",
+                params![now_iso()],
+            )
+            .map_err(|e| format!("更新同步协议版本为 v2 失败：{e}"))?;
+        }
+
+        if !payload.gitlab_issue_links.is_empty() {
+            let mut by_id: HashMap<String, SyncGitLabIssueLinkRow> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT id, issue_id, instance_base_url, project_id, iid, project_path, web_url,
+                                remote_title, description_md, remote_state, remote_updated_at,
+                                remote_labels_json, remote_assignees_json, fetched_at,
+                                created_at, updated_at, sync_version, deleted_at
+                         FROM gitlab_issue_links",
+                    )
+                    .map_err(|e| format!("读取本地 GitLab 关联失败：{e}"))?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok(SyncGitLabIssueLinkRow {
+                            id: r.get(0)?,
+                            issue_id: r.get(1)?,
+                            instance_base_url: r.get(2)?,
+                            project_id: r.get(3)?,
+                            iid: r.get(4)?,
+                            project_path: r.get(5)?,
+                            web_url: r.get(6)?,
+                            remote_title: r.get(7)?,
+                            description_md: r.get(8)?,
+                            remote_state: r.get(9)?,
+                            remote_updated_at: r.get(10)?,
+                            remote_labels_json: r.get(11)?,
+                            remote_assignees_json: r.get(12)?,
+                            fetched_at: r.get(13)?,
+                            created_at: r.get(14)?,
+                            updated_at: r.get(15)?,
+                            sync_version: r.get(16)?,
+                            deleted_at: r.get(17)?,
+                        })
+                    })
+                    .map_err(|e| format!("扫描本地 GitLab 关联失败：{e}"))?;
+                let mut map = HashMap::new();
+                for item in rows {
+                    let row = item.map_err(|e| format!("解析本地 GitLab 关联失败：{e}"))?;
+                    map.insert(row.id.clone(), row);
+                }
+                map
+            };
+
+            let mut dirty_ids: BTreeSet<String> = BTreeSet::new();
+            for incoming in &payload.gitlab_issue_links {
+                let should_apply = match by_id.get(&incoming.id) {
+                    None => true,
+                    Some(local) => should_apply_gitlab_link(incoming, local),
+                };
+                if should_apply {
+                    by_id.insert(incoming.id.clone(), incoming.clone());
+                    dirty_ids.insert(incoming.id.clone());
+                    applied_gitlab_links += 1;
+                }
+            }
+
+            // Deterministic unique-key conflict resolution before writing to SQLite:
+            // 1) Active links sharing `(instance_base_url, project_id, iid)`
+            let mut by_remote: HashMap<(String, i64, i64), Vec<String>> = HashMap::new();
+            for row in by_id.values() {
+                if row.deleted_at.is_none() {
+                    by_remote
+                        .entry((row.instance_base_url.clone(), row.project_id, row.iid))
+                        .or_default()
+                        .push(row.id.clone());
+                }
+            }
+            for mut ids in by_remote.into_values() {
+                if ids.len() <= 1 {
+                    continue;
+                }
+                ids.sort_by(|a, b| {
+                    let ra = &by_id[a];
+                    let rb = &by_id[b];
+                    ra.created_at
+                        .cmp(&rb.created_at)
+                        .then_with(|| ra.id.cmp(&rb.id))
+                });
+                let max_ts = ids
+                    .iter()
+                    .map(|id| by_id[id].updated_at.as_str())
+                    .max()
+                    .unwrap_or("")
+                    .to_string();
+                let max_ver = ids
+                    .iter()
+                    .map(|id| by_id[id].sync_version)
+                    .max()
+                    .unwrap_or(1);
+                let tombstone_ts = bump_rfc3339_one_second(&max_ts);
+                for loser_id in ids.into_iter().skip(1) {
+                    if let Some(loser) = by_id.get_mut(&loser_id) {
+                        loser.deleted_at = Some(tombstone_ts.clone());
+                        loser.updated_at = tombstone_ts.clone();
+                        loser.sync_version = max_ver + 1;
+                        dirty_ids.insert(loser_id);
+                        resolved_gitlab_conflicts += 1;
+                    }
+                }
+            }
+
+            // 2) Active links sharing `issue_id`
+            let mut by_issue: HashMap<String, Vec<String>> = HashMap::new();
+            for row in by_id.values() {
+                if row.deleted_at.is_none() {
+                    by_issue
+                        .entry(row.issue_id.clone())
+                        .or_default()
+                        .push(row.id.clone());
+                }
+            }
+            for mut ids in by_issue.into_values() {
+                if ids.len() <= 1 {
+                    continue;
+                }
+                ids.sort_by(|a, b| {
+                    let ra = &by_id[a];
+                    let rb = &by_id[b];
+                    ra.created_at
+                        .cmp(&rb.created_at)
+                        .then_with(|| ra.id.cmp(&rb.id))
+                });
+                let max_ts = ids
+                    .iter()
+                    .map(|id| by_id[id].updated_at.as_str())
+                    .max()
+                    .unwrap_or("")
+                    .to_string();
+                let max_ver = ids
+                    .iter()
+                    .map(|id| by_id[id].sync_version)
+                    .max()
+                    .unwrap_or(1);
+                let tombstone_ts = bump_rfc3339_one_second(&max_ts);
+                for loser_id in ids.into_iter().skip(1) {
+                    if let Some(loser) = by_id.get_mut(&loser_id) {
+                        loser.deleted_at = Some(tombstone_ts.clone());
+                        loser.updated_at = tombstone_ts.clone();
+                        loser.sync_version = max_ver + 1;
+                        dirty_ids.insert(loser_id);
+                        resolved_gitlab_conflicts += 1;
+                    }
+                }
+            }
+
+            // Persist tombstones first to release partial unique indexes before writing active winners.
+            let mut write_order: Vec<&SyncGitLabIssueLinkRow> = dirty_ids
+                .iter()
+                .filter_map(|id| by_id.get(id))
+                .collect();
+            write_order.sort_by_key(|r| i32::from(r.deleted_at.is_none()));
+
+            for row in write_order {
+                tx.execute(
+                    "INSERT INTO gitlab_issue_links (
+                        id, issue_id, instance_base_url, project_id, iid, project_path, web_url,
+                        remote_title, description_md, remote_state, remote_updated_at,
+                        remote_labels_json, remote_assignees_json, fetched_at,
+                        created_at, updated_at, sync_version, deleted_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                     ON CONFLICT(id) DO UPDATE SET
+                        issue_id = excluded.issue_id,
+                        instance_base_url = excluded.instance_base_url,
+                        project_id = excluded.project_id,
+                        iid = excluded.iid,
+                        project_path = excluded.project_path,
+                        web_url = excluded.web_url,
+                        remote_title = excluded.remote_title,
+                        description_md = excluded.description_md,
+                        remote_state = excluded.remote_state,
+                        remote_updated_at = excluded.remote_updated_at,
+                        remote_labels_json = excluded.remote_labels_json,
+                        remote_assignees_json = excluded.remote_assignees_json,
+                        fetched_at = excluded.fetched_at,
+                        created_at = excluded.created_at,
+                        updated_at = excluded.updated_at,
+                        sync_version = excluded.sync_version,
+                        deleted_at = excluded.deleted_at",
+                    params![
+                        row.id,
+                        row.issue_id,
+                        row.instance_base_url,
+                        row.project_id,
+                        row.iid,
+                        row.project_path,
+                        row.web_url,
+                        row.remote_title,
+                        row.description_md,
+                        row.remote_state,
+                        row.remote_updated_at,
+                        row.remote_labels_json,
+                        row.remote_assignees_json,
+                        row.fetched_at,
+                        row.created_at,
+                        row.updated_at,
+                        row.sync_version,
+                        row.deleted_at
+                    ],
+                )
+                .map_err(|e| format!("合并 GitLab 关联记录失败：{e}"))?;
+            }
+        }
+
         Self::deduplicate_seeded_copies_in_tx(&tx)?;
         tx.commit().map_err(|e| format!("提交同步合并事务失败：{e}"))?;
 
@@ -3686,7 +4053,8 @@ impl Database {
             + applied_issues
             + applied_labels
             + applied_ideas
-            + applied_logs;
+            + applied_logs
+            + applied_gitlab_links;
         Ok(SyncMergeReport {
             applied_projects,
             applied_cycles,
@@ -3694,8 +4062,921 @@ impl Database {
             applied_labels,
             applied_ideas,
             applied_logs,
+            applied_gitlab_links,
+            resolved_gitlab_conflicts,
             total_applied,
         })
+    }
+
+    // --- GitLab Configuration, Issue Links & Local Media Cache ---
+
+    /// Reads local-only GitLab instance and account metadata (token is checked in Keychain without revealing it).
+    pub fn get_gitlab_config(&self) -> Result<GitLabConfigState, String> {
+        let instance_base_url = self
+            .get_setting("gitlab_instance_base_url")?
+            .unwrap_or_default();
+        let username = self.get_setting("gitlab_username")?.unwrap_or_default();
+        let display_name = self.get_setting("gitlab_display_name")?.unwrap_or_default();
+        let connected_at = self.get_setting("gitlab_connected_at")?.unwrap_or_default();
+        let has_token = if !instance_base_url.is_empty() && !username.is_empty() {
+            gitlab_keychain::has_token(&instance_base_url, &username)
+        } else {
+            false
+        };
+        Ok(GitLabConfigState {
+            instance_base_url,
+            username,
+            display_name,
+            connected_at,
+            has_token,
+        })
+    }
+
+    /// Saves verified local-only GitLab instance and account metadata (never stores the token in SQLite).
+    pub fn save_gitlab_config(
+        &mut self,
+        instance_base_url: &str,
+        username: &str,
+        display_name: &str,
+    ) -> Result<GitLabConfigState, String> {
+        let now = now_iso();
+        self.set_setting("gitlab_instance_base_url", instance_base_url.trim())?;
+        self.set_setting("gitlab_username", username.trim())?;
+        self.set_setting("gitlab_display_name", display_name.trim())?;
+        self.set_setting("gitlab_connected_at", &now)?;
+        self.get_gitlab_config()
+    }
+
+    /// Clears local GitLab instance/account metadata without affecting imported tasks or work logs.
+    pub fn clear_gitlab_config(&mut self) -> Result<GitLabConfigState, String> {
+        for key in [
+            "gitlab_instance_base_url",
+            "gitlab_username",
+            "gitlab_display_name",
+            "gitlab_connected_at",
+        ] {
+            self.set_setting(key, "")?;
+        }
+        self.get_gitlab_config()
+    }
+
+    /// Lists lightweight summaries of all active GitLab Issue links (without loading `description_md`).
+    pub fn list_gitlab_link_summaries(&self) -> Result<Vec<GitLabIssueLinkSummary>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, issue_id, instance_base_url, project_id, iid, project_path, web_url, remote_state, fetched_at
+                 FROM gitlab_issue_links
+                 WHERE deleted_at IS NULL
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| format!("查询 GitLab 关联摘要失败：{e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(GitLabIssueLinkSummary {
+                    id: r.get(0)?,
+                    issue_id: r.get(1)?,
+                    instance_base_url: r.get(2)?,
+                    project_id: r.get(3)?,
+                    iid: r.get(4)?,
+                    project_path: r.get(5)?,
+                    web_url: r.get(6)?,
+                    remote_state: r.get(7)?,
+                    fetched_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| format!("读取 GitLab 关联摘要失败：{e}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("解析 GitLab 关联摘要失败：{e}"))
+    }
+
+    /// Loads the full active GitLab Issue link (including unmodified `description_md`) for `issue_id`.
+    pub fn get_gitlab_issue_link(&self, issue_id: &str) -> Result<Option<GitLabIssueLinkRecord>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, issue_id, instance_base_url, project_id, iid, project_path, web_url,
+                        remote_title, description_md, remote_state, remote_updated_at,
+                        remote_labels_json, remote_assignees_json, fetched_at,
+                        created_at, updated_at, sync_version
+                 FROM gitlab_issue_links
+                 WHERE issue_id = ?1 AND deleted_at IS NULL",
+                params![issue_id],
+                |r| {
+                    let labels_json: String = r.get(11)?;
+                    let assignees_json: String = r.get(12)?;
+                    Ok(GitLabIssueLinkRecord {
+                        id: r.get(0)?,
+                        issue_id: r.get(1)?,
+                        instance_base_url: r.get(2)?,
+                        project_id: r.get(3)?,
+                        iid: r.get(4)?,
+                        project_path: r.get(5)?,
+                        web_url: r.get(6)?,
+                        remote_title: r.get(7)?,
+                        description_md: r.get(8)?,
+                        remote_state: r.get(9)?,
+                        remote_updated_at: r.get(10)?,
+                        remote_labels: serde_json::from_str(&labels_json).unwrap_or_default(),
+                        remote_assignees: serde_json::from_str(&assignees_json).unwrap_or_default(),
+                        fetched_at: r.get(13)?,
+                        created_at: r.get(14)?,
+                        updated_at: r.get(15)?,
+                        sync_version: r.get(16)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("查询任务关联的 GitLab Issue 失败：{e}"))
+    }
+
+    /// Checks whether a known canonical `web_url` is already linked to an active Dayfold issue.
+    pub fn find_gitlab_duplicate_by_url(
+        &self,
+        canonical_web_url: &str,
+    ) -> Result<Option<GitLabDuplicateMatch>, String> {
+        let trimmed = canonical_web_url.trim().trim_end_matches('/');
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        self.conn
+            .query_row(
+                "SELECT l.id, i.id, i.identifier, i.title
+                 FROM gitlab_issue_links l
+                 INNER JOIN issues i ON i.id = l.issue_id AND i.deleted_at IS NULL
+                 WHERE l.deleted_at IS NULL AND RTRIM(l.web_url, '/') = ?1
+                 LIMIT 1",
+                params![trimmed],
+                |r| {
+                    Ok(GitLabDuplicateMatch {
+                        link_id: r.get(0)?,
+                        issue_id: r.get(1)?,
+                        issue_identifier: r.get(2)?,
+                        issue_title: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("检查重复 GitLab 链接失败：{e}"))
+    }
+
+    /// Checks whether `(instance_base_url, project_id, iid)` is already linked to an active Dayfold issue.
+    pub fn find_gitlab_duplicate_by_remote(
+        &self,
+        instance_base_url: &str,
+        project_id: i64,
+        iid: i64,
+    ) -> Result<Option<GitLabDuplicateMatch>, String> {
+        self.conn
+            .query_row(
+                "SELECT l.id, i.id, i.identifier, i.title
+                 FROM gitlab_issue_links l
+                 INNER JOIN issues i ON i.id = l.issue_id AND i.deleted_at IS NULL
+                 WHERE l.deleted_at IS NULL
+                   AND l.instance_base_url = ?1
+                   AND l.project_id = ?2
+                   AND l.iid = ?3
+                 LIMIT 1",
+                params![instance_base_url.trim(), project_id, iid],
+                |r| {
+                    Ok(GitLabDuplicateMatch {
+                        link_id: r.get(0)?,
+                        issue_id: r.get(1)?,
+                        issue_identifier: r.get(2)?,
+                        issue_title: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("检查重复 GitLab Issue 失败：{e}"))
+    }
+
+    /// Atomically creates a new Dayfold issue and its `gitlab_issue_links` record in a single SQLite transaction.
+    /// Any validation or duplicate-constraint failure rolls back both writes cleanly.
+    pub fn create_issue_with_gitlab_link(
+        &mut self,
+        issue_input: IssueInput,
+        link_input: GitLabIssueLinkInput,
+    ) -> Result<IssueRecord, String> {
+        let title = issue_input.title.trim();
+        if title.is_empty() {
+            return Err("请填写任务标题。".to_string());
+        }
+        let status = match issue_input.status.as_str() {
+            "in_progress" | "todo" | "done" => issue_input.status.as_str(),
+            _ => return Err("任务状态无效。".to_string()),
+        };
+        let priority = issue_input.priority.clamp(1, 3);
+        let cycle_id = issue_input
+            .cycle_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if link_input.instance_base_url.trim().is_empty()
+            || link_input.project_id <= 0
+            || link_input.iid <= 0
+        {
+            return Err("GitLab Issue 元数据无效。".to_string());
+        }
+
+        let now = now_iso();
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启创建任务并关联 GitLab 事务失败：{e}"))?;
+
+        // Check duplicate remote inside transaction before creating any issue row.
+        let dup: Option<String> = tx
+            .query_row(
+                "SELECT i.identifier
+                 FROM gitlab_issue_links l
+                 INNER JOIN issues i ON i.id = l.issue_id AND i.deleted_at IS NULL
+                 WHERE l.deleted_at IS NULL
+                   AND l.instance_base_url = ?1
+                   AND l.project_id = ?2
+                   AND l.iid = ?3
+                 LIMIT 1",
+                params![
+                    link_input.instance_base_url.trim(),
+                    link_input.project_id,
+                    link_input.iid
+                ],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("检查重复 GitLab 关联失败：{e}"))?;
+        if let Some(existing_ident) = dup {
+            return Err(format!("该 GitLab Issue 已关联到任务 {existing_ident}。"));
+        }
+
+        let project_code: String = tx
+            .query_row(
+                "SELECT code FROM projects WHERE id = ?1 AND deleted_at IS NULL",
+                params![issue_input.project_id],
+                |r| r.get(0),
+            )
+            .map_err(|_| "请选择有效的所属项目。".to_string())?;
+
+        let max_seq: i32 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(seq_num), 0) FROM issues WHERE identifier LIKE ?1",
+                params![format!("{project_code}-%")],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let next_seq = max_seq + 1;
+        let ident = format!("{project_code}-{next_seq:02}");
+
+        let min_sort: Option<i32> = tx
+            .query_row(
+                "SELECT MIN(sort_order) FROM issues WHERE deleted_at IS NULL AND status = ?1",
+                params![status],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("计算任务排序失败：{e}"))?
+            .flatten();
+        let next_sort = min_sort.map(|v| v - 10).unwrap_or(0);
+
+        let issue_id = Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO issues (id, identifier, seq_num, title, description, project_id, cycle_id, status, priority, sort_order, sync_version, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?11)",
+            params![
+                issue_id,
+                ident,
+                next_seq,
+                title,
+                issue_input.description.trim(),
+                issue_input.project_id,
+                cycle_id,
+                status,
+                priority,
+                next_sort,
+                now
+            ],
+        )
+        .map_err(|e| format!("创建任务失败：{e}"))?;
+
+        if let Some(label_ids) = issue_input.label_ids {
+            for lid in label_ids {
+                let clean = lid.trim();
+                if !clean.is_empty() {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO issue_labels (issue_id, label_id, created_at) VALUES (?1, ?2, ?3)",
+                        params![issue_id, clean, now],
+                    )
+                    .map_err(|e| format!("保存任务标签失败：{e}"))?;
+                }
+            }
+        }
+
+        let link_id = Uuid::new_v4().to_string();
+        let labels_json =
+            serde_json::to_string(&link_input.remote_labels).unwrap_or_else(|_| "[]".to_string());
+        let assignees_json = serde_json::to_string(&link_input.remote_assignees)
+            .unwrap_or_else(|_| "[]".to_string());
+        let fetched_at = if link_input.fetched_at.trim().is_empty() {
+            now.clone()
+        } else {
+            link_input.fetched_at.clone()
+        };
+
+        tx.execute(
+            "INSERT INTO gitlab_issue_links (
+                id, issue_id, instance_base_url, project_id, iid, project_path, web_url,
+                remote_title, description_md, remote_state, remote_updated_at,
+                remote_labels_json, remote_assignees_json, fetched_at,
+                created_at, updated_at, sync_version, deleted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, 1, NULL)",
+            params![
+                link_id,
+                issue_id,
+                link_input.instance_base_url.trim(),
+                link_input.project_id,
+                link_input.iid,
+                link_input.project_path.trim(),
+                link_input.web_url.trim(),
+                link_input.remote_title,
+                link_input.description_md,
+                link_input.remote_state.trim(),
+                link_input.remote_updated_at.trim(),
+                labels_json,
+                assignees_json,
+                fetched_at,
+                now
+            ],
+        )
+        .map_err(|e| format!("写入 GitLab Issue 关联失败：{e}"))?;
+
+        tx.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('sync_schema_version', '2', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = '2', updated_at = excluded.updated_at",
+            params![now],
+        )
+        .map_err(|e| format!("升级同步协议版本失败：{e}"))?;
+
+        tx.commit()
+            .map_err(|e| format!("提交创建任务并关联 GitLab 事务失败：{e}"))?;
+
+        self.list_issues()?
+            .into_iter()
+            .find(|i| i.id == issue_id)
+            .ok_or_else(|| "读取新建任务失败。".to_string())
+    }
+
+    /// Links an existing Dayfold task to a GitLab Issue without overwriting local title/description/fields.
+    pub fn link_existing_issue_to_gitlab(
+        &mut self,
+        issue_id: &str,
+        link_input: GitLabIssueLinkInput,
+        replace_existing: bool,
+    ) -> Result<GitLabIssueLinkRecord, String> {
+        if link_input.instance_base_url.trim().is_empty()
+            || link_input.project_id <= 0
+            || link_input.iid <= 0
+        {
+            return Err("GitLab Issue 元数据无效。".to_string());
+        }
+        let now = now_iso();
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启关联 GitLab 事务失败：{e}"))?;
+
+        let issue_exists: Option<String> = tx
+            .query_row(
+                "SELECT id FROM issues WHERE id = ?1 AND deleted_at IS NULL",
+                params![issue_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("检查任务存在性失败：{e}"))?;
+        if issue_exists.is_none() {
+            return Err("未找到要关联的本地任务。".to_string());
+        }
+
+        // Check if remote issue is already linked to a different active task.
+        let dup_other: Option<(String, String)> = tx
+            .query_row(
+                "SELECT l.issue_id, i.identifier
+                 FROM gitlab_issue_links l
+                 INNER JOIN issues i ON i.id = l.issue_id AND i.deleted_at IS NULL
+                 WHERE l.deleted_at IS NULL
+                   AND l.instance_base_url = ?1
+                   AND l.project_id = ?2
+                   AND l.iid = ?3
+                 LIMIT 1",
+                params![
+                    link_input.instance_base_url.trim(),
+                    link_input.project_id,
+                    link_input.iid
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("检查 GitLab 重复关联失败：{e}"))?;
+        if let Some((other_issue_id, other_ident)) = dup_other {
+            if other_issue_id != issue_id {
+                return Err(format!("该 GitLab Issue 已关联到任务 {other_ident}。"));
+            }
+        }
+
+        // Check if this task already has an active link.
+        let current_link: Option<(String, String, i64, i64)> = tx
+            .query_row(
+                "SELECT id, instance_base_url, project_id, iid
+                 FROM gitlab_issue_links
+                 WHERE issue_id = ?1 AND deleted_at IS NULL",
+                params![issue_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| format!("查询任务已有 GitLab 关联失败：{e}"))?;
+
+        let labels_json =
+            serde_json::to_string(&link_input.remote_labels).unwrap_or_else(|_| "[]".to_string());
+        let assignees_json = serde_json::to_string(&link_input.remote_assignees)
+            .unwrap_or_else(|_| "[]".to_string());
+        let fetched_at = if link_input.fetched_at.trim().is_empty() {
+            now.clone()
+        } else {
+            link_input.fetched_at.clone()
+        };
+
+        if let Some((existing_id, cur_inst, cur_pid, cur_iid)) = current_link {
+            let same_remote = cur_inst == link_input.instance_base_url.trim()
+                && cur_pid == link_input.project_id
+                && cur_iid == link_input.iid;
+            if same_remote {
+                tx.execute(
+                    "UPDATE gitlab_issue_links
+                     SET project_path = ?1, web_url = ?2, remote_title = ?3, description_md = ?4,
+                         remote_state = ?5, remote_updated_at = ?6, remote_labels_json = ?7,
+                         remote_assignees_json = ?8, fetched_at = ?9, updated_at = ?10,
+                         sync_version = sync_version + 1
+                     WHERE id = ?11 AND deleted_at IS NULL",
+                    params![
+                        link_input.project_path.trim(),
+                        link_input.web_url.trim(),
+                        link_input.remote_title,
+                        link_input.description_md,
+                        link_input.remote_state.trim(),
+                        link_input.remote_updated_at.trim(),
+                        labels_json,
+                        assignees_json,
+                        fetched_at,
+                        now,
+                        existing_id
+                    ],
+                )
+                .map_err(|e| format!("更新 GitLab 关联快照失败：{e}"))?;
+            } else if !replace_existing {
+                return Err("该任务已关联另一条 GitLab Issue，请确认是否替换关联。".to_string());
+            } else {
+                tx.execute(
+                    "UPDATE gitlab_issue_links
+                     SET deleted_at = ?1, updated_at = ?1, sync_version = sync_version + 1
+                     WHERE id = ?2 AND deleted_at IS NULL",
+                    params![now, existing_id],
+                )
+                .map_err(|e| format!("解绑原 GitLab 关联失败：{e}"))?;
+                let link_id = Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO gitlab_issue_links (
+                        id, issue_id, instance_base_url, project_id, iid, project_path, web_url,
+                        remote_title, description_md, remote_state, remote_updated_at,
+                        remote_labels_json, remote_assignees_json, fetched_at,
+                        created_at, updated_at, sync_version, deleted_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, 1, NULL)",
+                    params![
+                        link_id,
+                        issue_id,
+                        link_input.instance_base_url.trim(),
+                        link_input.project_id,
+                        link_input.iid,
+                        link_input.project_path.trim(),
+                        link_input.web_url.trim(),
+                        link_input.remote_title,
+                        link_input.description_md,
+                        link_input.remote_state.trim(),
+                        link_input.remote_updated_at.trim(),
+                        labels_json,
+                        assignees_json,
+                        fetched_at,
+                        now
+                    ],
+                )
+                .map_err(|e| format!("写入新 GitLab 关联失败：{e}"))?;
+            }
+        } else {
+            let link_id = Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO gitlab_issue_links (
+                    id, issue_id, instance_base_url, project_id, iid, project_path, web_url,
+                    remote_title, description_md, remote_state, remote_updated_at,
+                    remote_labels_json, remote_assignees_json, fetched_at,
+                    created_at, updated_at, sync_version, deleted_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, 1, NULL)",
+                params![
+                    link_id,
+                    issue_id,
+                    link_input.instance_base_url.trim(),
+                    link_input.project_id,
+                    link_input.iid,
+                    link_input.project_path.trim(),
+                    link_input.web_url.trim(),
+                    link_input.remote_title,
+                    link_input.description_md,
+                    link_input.remote_state.trim(),
+                    link_input.remote_updated_at.trim(),
+                    labels_json,
+                    assignees_json,
+                    fetched_at,
+                    now
+                ],
+            )
+            .map_err(|e| format!("写入 GitLab 关联失败：{e}"))?;
+        }
+
+        tx.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('sync_schema_version', '2', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = '2', updated_at = excluded.updated_at",
+            params![now],
+        )
+        .map_err(|e| format!("升级同步协议版本失败：{e}"))?;
+
+        tx.commit().map_err(|e| format!("提交关联 GitLab 事务失败：{e}"))?;
+
+        self.get_gitlab_issue_link(issue_id)?
+            .ok_or_else(|| "读取新关联记录失败。".to_string())
+    }
+
+    /// Updates ONLY the remote GitLab snapshot fields for an active linked issue.
+    /// Never overwrites local issue title, description, status, labels, or work logs.
+    /// Ignores stale responses whose `remote_updated_at` is older than the stored snapshot.
+    pub fn refresh_gitlab_issue_link(
+        &mut self,
+        issue_id: &str,
+        link_input: GitLabIssueLinkInput,
+    ) -> Result<GitLabIssueLinkRecord, String> {
+        let existing = self
+            .get_gitlab_issue_link(issue_id)?
+            .ok_or_else(|| "该任务尚未关联或已解绑 GitLab Issue。".to_string())?;
+
+        // Guard against out-of-order / stale responses overwriting a newer snapshot.
+        if !existing.remote_updated_at.is_empty()
+            && !link_input.remote_updated_at.is_empty()
+            && is_rfc3339_strictly_older(&link_input.remote_updated_at, &existing.remote_updated_at)
+        {
+            return Ok(existing);
+        }
+
+        let now = now_iso();
+        let fetched_at = if link_input.fetched_at.trim().is_empty() {
+            now.clone()
+        } else {
+            link_input.fetched_at.clone()
+        };
+        let labels_json =
+            serde_json::to_string(&link_input.remote_labels).unwrap_or_else(|_| "[]".to_string());
+        let assignees_json = serde_json::to_string(&link_input.remote_assignees)
+            .unwrap_or_else(|_| "[]".to_string());
+
+        // Check whether actual remote content changed so repeating identical refresh does not churn sync_version unnecessarily.
+        let content_changed = existing.project_path != link_input.project_path.trim()
+            || existing.web_url != link_input.web_url.trim()
+            || existing.remote_title != link_input.remote_title
+            || existing.description_md != link_input.description_md
+            || existing.remote_state != link_input.remote_state.trim()
+            || existing.remote_updated_at != link_input.remote_updated_at.trim()
+            || existing.remote_labels != link_input.remote_labels
+            || existing.remote_assignees != link_input.remote_assignees;
+
+        if content_changed {
+            self.conn
+                .execute(
+                    "UPDATE gitlab_issue_links
+                     SET project_path = ?1, web_url = ?2, remote_title = ?3, description_md = ?4,
+                         remote_state = ?5, remote_updated_at = ?6, remote_labels_json = ?7,
+                         remote_assignees_json = ?8, fetched_at = ?9, updated_at = ?10,
+                         sync_version = sync_version + 1
+                     WHERE id = ?11 AND deleted_at IS NULL",
+                    params![
+                        link_input.project_path.trim(),
+                        link_input.web_url.trim(),
+                        link_input.remote_title,
+                        link_input.description_md,
+                        link_input.remote_state.trim(),
+                        link_input.remote_updated_at.trim(),
+                        labels_json,
+                        assignees_json,
+                        fetched_at,
+                        now,
+                        existing.id
+                    ],
+                )
+                .map_err(|e| format!("刷新 GitLab 快照失败：{e}"))?;
+        } else {
+            self.conn
+                .execute(
+                    "UPDATE gitlab_issue_links
+                     SET fetched_at = ?1
+                     WHERE id = ?2 AND deleted_at IS NULL",
+                    params![fetched_at, existing.id],
+                )
+                .map_err(|e| format!("更新 GitLab 检查时间失败：{e}"))?;
+        }
+
+        self.get_gitlab_issue_link(issue_id)?
+            .ok_or_else(|| "读取刷新后的 GitLab 快照失败。".to_string())
+    }
+
+    /// Soft-deletes the active GitLab Issue link for `issue_id` (preserving the local task and work logs)
+    /// and prunes unreferenced non-offline media cache files.
+    pub fn unlink_gitlab_issue(&mut self, issue_id: &str) -> Result<bool, String> {
+        let now = now_iso();
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE gitlab_issue_links
+                 SET deleted_at = ?1, updated_at = ?1, sync_version = sync_version + 1
+                 WHERE issue_id = ?2 AND deleted_at IS NULL",
+                params![now, issue_id],
+            )
+            .map_err(|e| format!("解绑 GitLab Issue 失败：{e}"))?;
+        if changed > 0 {
+            let _ = self.prune_unreferenced_media_cache();
+        }
+        Ok(changed > 0)
+    }
+
+    /// Looks up a locally cached or offline-saved GitLab media file by `cache_key` and updates LRU access time.
+    pub fn get_gitlab_media_cache(
+        &mut self,
+        cache_key: &str,
+    ) -> Result<Option<GitLabMediaCacheRecord>, String> {
+        let rec: Option<GitLabMediaCacheRecord> = self
+            .conn
+            .query_row(
+                "SELECT cache_key, instance_base_url, project_id, resource_path, filename,
+                        mime_type, size_bytes, local_path, pinned_offline, last_accessed_at
+                 FROM gitlab_media_cache
+                 WHERE cache_key = ?1",
+                params![cache_key],
+                |r| {
+                    let local_path: String = r.get(7)?;
+                    let exists = Path::new(&local_path).is_file();
+                    let file_url = if exists {
+                        gitlab_media::path_to_file_url(Path::new(&local_path)).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    Ok(GitLabMediaCacheRecord {
+                        cache_key: r.get(0)?,
+                        instance_base_url: r.get(1)?,
+                        project_id: r.get(2)?,
+                        resource_path: r.get(3)?,
+                        filename: r.get(4)?,
+                        mime_type: r.get(5)?,
+                        size_bytes: r.get(6)?,
+                        local_path,
+                        file_url,
+                        pinned_offline: r.get::<_, i32>(8)? != 0,
+                        last_accessed_at: r.get(9)?,
+                        exists_on_disk: exists,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("查询本地媒体缓存失败：{e}"))?;
+
+        if let Some(found) = &rec {
+            if found.exists_on_disk {
+                let _ = self.conn.execute(
+                    "UPDATE gitlab_media_cache SET last_accessed_at = ?1 WHERE cache_key = ?2",
+                    params![now_iso(), cache_key],
+                );
+            } else {
+                // Missing file on disk: clean stale index row without hurting issue body.
+                let _ = self.conn.execute(
+                    "DELETE FROM gitlab_media_cache WHERE cache_key = ?1",
+                    params![cache_key],
+                );
+                return Ok(None);
+            }
+        }
+        Ok(rec)
+    }
+
+    /// Inserts or updates a local media cache index row and runs LRU eviction on unpinned cache entries.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_gitlab_media_cache(
+        &mut self,
+        cache_key: &str,
+        instance_base_url: &str,
+        project_id: i64,
+        resource_path: &str,
+        filename: &str,
+        mime_type: &str,
+        size_bytes: i64,
+        local_path: &str,
+        pinned_offline: bool,
+    ) -> Result<GitLabMediaCacheRecord, String> {
+        let now = now_iso();
+        // If previously cached at a different path (e.g., promoted from cache -> offline), remove old file cleanly.
+        let prev_path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT local_path FROM gitlab_media_cache WHERE cache_key = ?1",
+                params![cache_key],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+
+        self.conn
+            .execute(
+                "INSERT INTO gitlab_media_cache (
+                    cache_key, instance_base_url, project_id, resource_path, filename,
+                    mime_type, size_bytes, local_path, pinned_offline, last_accessed_at, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+                 ON CONFLICT(cache_key) DO UPDATE SET
+                    mime_type = excluded.mime_type,
+                    size_bytes = excluded.size_bytes,
+                    local_path = excluded.local_path,
+                    pinned_offline = MAX(gitlab_media_cache.pinned_offline, excluded.pinned_offline),
+                    last_accessed_at = excluded.last_accessed_at",
+                params![
+                    cache_key,
+                    instance_base_url,
+                    project_id,
+                    resource_path,
+                    filename,
+                    mime_type,
+                    size_bytes,
+                    local_path,
+                    i32::from(pinned_offline),
+                    now
+                ],
+            )
+            .map_err(|e| format!("写入本地媒体缓存索引失败：{e}"))?;
+
+        if let Some(old_p) = prev_path {
+            if old_p != local_path {
+                let _ = fs::remove_file(&old_p);
+            }
+        }
+
+        let _ = self.evict_lru_media_cache(gitlab_media::MAX_CACHE_TOTAL_BYTES);
+
+        self.get_gitlab_media_cache(cache_key)?
+            .ok_or_else(|| "读取本地媒体缓存记录失败。".to_string())
+    }
+
+    /// Evicts oldest unpinned cache entries until total temporary cache bytes fit within `max_bytes`.
+    pub fn evict_lru_media_cache(&mut self, max_bytes: i64) -> Result<i32, String> {
+        let mut total: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(SUM(size_bytes), 0) FROM gitlab_media_cache WHERE pinned_offline = 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if total <= max_bytes {
+            return Ok(0);
+        }
+
+        let candidates: Vec<(String, String, i64)> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT cache_key, local_path, size_bytes
+                     FROM gitlab_media_cache
+                     WHERE pinned_offline = 0
+                     ORDER BY last_accessed_at ASC",
+                )
+                .map_err(|e| format!("读取缓存淘汰列表失败：{e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .map_err(|e| format!("遍历缓存淘汰列表失败：{e}"))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("解析缓存淘汰列表失败：{e}"))?
+        };
+
+        let mut evicted = 0_i32;
+        for (key, path, size) in candidates {
+            if total <= max_bytes {
+                break;
+            }
+            let _ = fs::remove_file(&path);
+            let _ = self.conn.execute(
+                "DELETE FROM gitlab_media_cache WHERE cache_key = ?1",
+                params![key],
+            );
+            total = (total - size).max(0);
+            evicted += 1;
+        }
+        Ok(evicted)
+    }
+
+    /// Removes unpinned cached media for projects that no longer have any active GitLab Issue link.
+    pub fn prune_unreferenced_media_cache(&mut self) -> Result<i32, String> {
+        let orphans: Vec<(String, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT m.cache_key, m.local_path
+                     FROM gitlab_media_cache m
+                     WHERE m.pinned_offline = 0
+                       AND NOT EXISTS (
+                           SELECT 1 FROM gitlab_issue_links l
+                           WHERE l.deleted_at IS NULL
+                             AND l.instance_base_url = m.instance_base_url
+                             AND l.project_id = m.project_id
+                       )",
+                )
+                .map_err(|e| format!("查询未引用媒体缓存失败：{e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| format!("读取未引用媒体缓存失败：{e}"))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("解析未引用媒体缓存失败：{e}"))?
+        };
+        let mut removed = 0_i32;
+        for (key, path) in orphans {
+            let _ = fs::remove_file(&path);
+            let _ = self.conn.execute(
+                "DELETE FROM gitlab_media_cache WHERE cache_key = ?1",
+                params![key],
+            );
+            removed += 1;
+        }
+        Ok(removed)
+    }
+
+    /// Returns local media cache and offline storage counts and sizes.
+    pub fn gitlab_media_cache_stats(&self) -> Result<GitLabMediaCacheStats, String> {
+        let (cache_count, cache_bytes): (i32, i64) = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM gitlab_media_cache WHERE pinned_offline = 0",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, 0));
+        let (offline_count, offline_bytes): (i32, i64) = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM gitlab_media_cache WHERE pinned_offline = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or((0, 0));
+        Ok(GitLabMediaCacheStats {
+            cache_count,
+            cache_bytes,
+            offline_count,
+            offline_bytes,
+        })
+    }
+
+    /// Clears temporary media cache (and optionally explicitly saved offline files) without affecting tasks or links.
+    pub fn clear_gitlab_media_cache(
+        &mut self,
+        include_offline: bool,
+    ) -> Result<GitLabMediaCacheStats, String> {
+        let sql_select = if include_offline {
+            "SELECT cache_key, local_path FROM gitlab_media_cache"
+        } else {
+            "SELECT cache_key, local_path FROM gitlab_media_cache WHERE pinned_offline = 0"
+        };
+        let items: Vec<(String, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare(sql_select)
+                .map_err(|e| format!("读取媒体缓存清理列表失败：{e}"))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| format!("遍历媒体缓存失败：{e}"))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("解析媒体缓存失败：{e}"))?
+        };
+        for (key, path) in items {
+            let _ = fs::remove_file(&path);
+            let _ = self.conn.execute(
+                "DELETE FROM gitlab_media_cache WHERE cache_key = ?1",
+                params![key],
+            );
+        }
+        gitlab_media::cleanup_stale_temp_files(&gitlab_media::resolve_cache_dir(&self.root_dir));
+        if include_offline {
+            gitlab_media::cleanup_stale_temp_files(&gitlab_media::resolve_offline_dir(
+                &self.root_dir,
+            ));
+        }
+        self.gitlab_media_cache_stats()
     }
 
     /// Collapses legacy duplicate demo-seeded rows created when different devices previously seeded
@@ -4037,6 +5318,58 @@ fn is_incoming_newer(
     }
 }
 
+fn is_rfc3339_strictly_older(candidate: &str, reference: &str) -> bool {
+    match (
+        chrono::DateTime::parse_from_rfc3339(candidate),
+        chrono::DateTime::parse_from_rfc3339(reference),
+    ) {
+        (Ok(c), Ok(r)) => c < r,
+        _ => candidate < reference,
+    }
+}
+
+fn bump_rfc3339_one_second(ts: &str) -> String {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(ts) {
+        (dt + chrono::Duration::seconds(1))
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339()
+    } else {
+        now_iso()
+    }
+}
+
+fn should_apply_gitlab_link(
+    incoming: &SyncGitLabIssueLinkRow,
+    local: &SyncGitLabIssueLinkRow,
+) -> bool {
+    match (&incoming.deleted_at, &local.deleted_at) {
+        // Both active: prefer fresher `remote_updated_at` so stale refreshes never overwrite newer snapshots.
+        (None, None) => {
+            if !incoming.remote_updated_at.is_empty() && !local.remote_updated_at.is_empty() {
+                if is_rfc3339_strictly_older(&local.remote_updated_at, &incoming.remote_updated_at) {
+                    return true;
+                }
+                if is_rfc3339_strictly_older(&incoming.remote_updated_at, &local.remote_updated_at) {
+                    return false;
+                }
+            }
+            is_incoming_newer(
+                &incoming.updated_at,
+                incoming.sync_version,
+                &local.updated_at,
+                local.sync_version,
+            )
+        }
+        // Any tombstone vs active or tombstone vs tombstone: strict LWW so deletions are never resurrected by stale responses.
+        _ => is_incoming_newer(
+            &incoming.updated_at,
+            incoming.sync_version,
+            &local.updated_at,
+            local.sync_version,
+        ),
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SyncPayload {
@@ -4056,6 +5389,33 @@ struct SyncPayload {
     ideas: Vec<SyncIdeaRow>,
     #[serde(default)]
     work_logs: Vec<SyncWorkLogRow>,
+    #[serde(default)]
+    gitlab_issue_links: Vec<SyncGitLabIssueLinkRow>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncGitLabIssueLinkRow {
+    id: String,
+    issue_id: String,
+    instance_base_url: String,
+    project_id: i64,
+    iid: i64,
+    project_path: String,
+    web_url: String,
+    remote_title: String,
+    description_md: Option<String>,
+    remote_state: String,
+    remote_updated_at: String,
+    #[serde(default = "default_json_array")]
+    remote_labels_json: String,
+    #[serde(default = "default_json_array")]
+    remote_assignees_json: String,
+    fetched_at: String,
+    created_at: String,
+    updated_at: String,
+    sync_version: i32,
+    deleted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

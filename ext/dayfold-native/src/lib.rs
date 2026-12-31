@@ -1,20 +1,30 @@
 //! Native Rust backend for Dayfold: SQLite persistence, daily backups, and lossless `.xlsm` Timesheet engine.
 
 mod db;
+mod gitlab;
 mod models;
 mod xlsm;
 
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 use nsh_core::prelude::*;
 
 use crate::db::Database;
+pub use crate::gitlab::markdown::{
+    GitLabMarkdownSegment, GitLabMediaAttachment, GitLabResolvedLink,
+};
+pub use crate::gitlab::{
+    GitLabClient, GitLabConnectionResult, GitLabMediaDownloadResult, GitLabParsedUrlInfo,
+    GitLabRemoteIssueSnapshot,
+};
 pub use crate::models::{
-    CycleInput, CycleRecord, ExportHistoryRecord, ExportRowPreview, IdeaChecklistItem,
-    IdeaImageAttachment, IdeaInput, IdeaRecord, IssueInput, IssueRecord, LabelRecord,
-    LogValidation, MonthPreview, MonthSheetSummary, ProjectInput, ProjectRecord,
-    ResourceAllocation, SyncMergeReport, TemplateCatalogProject, TemplateSummary, WorkLogInput,
-    WorkLogRecord, WorkspaceSnapshot,
+    CycleInput, CycleRecord, ExportHistoryRecord, ExportRowPreview, GitLabConfigState,
+    GitLabDuplicateMatch, GitLabIssueLinkInput, GitLabIssueLinkRecord, GitLabIssueLinkSummary,
+    GitLabMediaCacheRecord, GitLabMediaCacheStats, IdeaChecklistItem, IdeaImageAttachment,
+    IdeaInput, IdeaRecord, IssueInput, IssueRecord, LabelRecord, LogValidation, MonthPreview,
+    MonthSheetSummary, ProjectInput, ProjectRecord, ResourceAllocation, SyncMergeReport,
+    TemplateCatalogProject, TemplateSummary, WorkLogInput, WorkLogRecord, WorkspaceSnapshot,
 };
 
 /// Registers Dayfold's native Rust exports under `dayfold-native`.
@@ -22,6 +32,7 @@ pub use crate::models::{
 fn native(registry: &mut Registry) {
     registry
         .module::<DayfoldFormat>()
+        .module::<GitLabClient>()
         .class::<DayfoldStore>();
 }
 
@@ -293,6 +304,141 @@ impl DayfoldStore {
     /// Merges a remote JSON sync payload into SQLite using per-record LWW (`updated_at`, `sync_version`).
     pub fn merge_sync_payload_json(&mut self, payload_json: String) -> Result<SyncMergeReport, String> {
         self.db.merge_sync_payload_json(&payload_json)
+    }
+
+    /// Reads local-only GitLab connection metadata (instance URL, username, Keychain status; never returns tokens).
+    pub fn get_gitlab_config(&self) -> Result<GitLabConfigState, String> {
+        self.db.get_gitlab_config()
+    }
+
+    /// Saves verified local-only GitLab instance and account metadata (token lives in Apple Keychain).
+    pub fn save_gitlab_config(
+        &mut self,
+        instance_base_url: String,
+        username: String,
+        display_name: String,
+    ) -> Result<GitLabConfigState, String> {
+        self.db
+            .save_gitlab_config(&instance_base_url, &username, &display_name)
+    }
+
+    /// Clears local GitLab instance/account metadata without deleting imported tasks or work logs.
+    pub fn clear_gitlab_config(&mut self) -> Result<GitLabConfigState, String> {
+        self.db.clear_gitlab_config()
+    }
+
+    /// Loads the full active GitLab Issue source snapshot (including raw Markdown) for `issue_id`.
+    pub fn get_gitlab_issue_link(
+        &self,
+        issue_id: String,
+    ) -> Result<Option<GitLabIssueLinkRecord>, String> {
+        self.db.get_gitlab_issue_link(&issue_id)
+    }
+
+    /// Checks whether a canonical GitLab Issue web URL is already linked to an active Dayfold task.
+    pub fn find_gitlab_duplicate_by_url(
+        &self,
+        canonical_web_url: String,
+    ) -> Result<Option<GitLabDuplicateMatch>, String> {
+        self.db.find_gitlab_duplicate_by_url(&canonical_web_url)
+    }
+
+    /// Checks whether `(instance_base_url, project_id, iid)` is already linked to an active Dayfold task.
+    pub fn find_gitlab_duplicate_by_remote(
+        &self,
+        instance_base_url: String,
+        project_id: i64,
+        iid: i64,
+    ) -> Result<Option<GitLabDuplicateMatch>, String> {
+        self.db
+            .find_gitlab_duplicate_by_remote(&instance_base_url, project_id, iid)
+    }
+
+    /// Atomically creates a new Dayfold task and writes its GitLab Issue link in one SQLite transaction.
+    pub fn create_issue_with_gitlab_link(
+        &mut self,
+        issue_input: IssueInput,
+        link_input: GitLabIssueLinkInput,
+    ) -> Result<IssueRecord, String> {
+        self.db
+            .create_issue_with_gitlab_link(issue_input, link_input)
+    }
+
+    /// Links an existing Dayfold task to a GitLab Issue without overwriting local title, notes, or work logs.
+    pub fn link_existing_issue_to_gitlab(
+        &mut self,
+        issue_id: String,
+        link_input: GitLabIssueLinkInput,
+        replace_existing: Option<bool>,
+    ) -> Result<GitLabIssueLinkRecord, String> {
+        self.db.link_existing_issue_to_gitlab(
+            &issue_id,
+            link_input,
+            replace_existing.unwrap_or(false),
+        )
+    }
+
+    /// Refreshes ONLY the remote GitLab Issue snapshot fields while preserving all local task fields and work logs.
+    pub fn refresh_gitlab_issue_link(
+        &mut self,
+        issue_id: String,
+        link_input: GitLabIssueLinkInput,
+    ) -> Result<GitLabIssueLinkRecord, String> {
+        self.db.refresh_gitlab_issue_link(&issue_id, link_input)
+    }
+
+    /// Soft-deletes the active GitLab Issue link for `issue_id` (preserving the task and work logs) and prunes cache.
+    pub fn unlink_gitlab_issue(&mut self, issue_id: String) -> Result<bool, String> {
+        self.db.unlink_gitlab_issue(&issue_id)
+    }
+
+    /// Looks up a locally cached or offline-saved GitLab media file by `cache_key`.
+    pub fn get_gitlab_media_cache(
+        &mut self,
+        cache_key: String,
+    ) -> Result<Option<GitLabMediaCacheRecord>, String> {
+        self.db.get_gitlab_media_cache(&cache_key)
+    }
+
+    /// Records a downloaded or offline-promoted GitLab media file in the local-only cache index and enforces LRU budget.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_gitlab_media_cache(
+        &mut self,
+        cache_key: String,
+        instance_base_url: String,
+        project_id: i64,
+        resource_path: String,
+        filename: String,
+        mime_type: String,
+        size_bytes: i64,
+        local_path: String,
+        pinned_offline: bool,
+    ) -> Result<GitLabMediaCacheRecord, String> {
+        self.db.upsert_gitlab_media_cache(
+            &cache_key,
+            &instance_base_url,
+            project_id,
+            &resource_path,
+            &filename,
+            &mime_type,
+            size_bytes,
+            &local_path,
+            pinned_offline,
+        )
+    }
+
+    /// Returns local GitLab media cache and saved-offline storage statistics.
+    pub fn gitlab_media_cache_stats(&self) -> Result<GitLabMediaCacheStats, String> {
+        self.db.gitlab_media_cache_stats()
+    }
+
+    /// Clears local temporary GitLab media cache (and optionally offline-saved files) without affecting tasks or links.
+    pub fn clear_gitlab_media_cache(
+        &mut self,
+        include_offline: Option<bool>,
+    ) -> Result<GitLabMediaCacheStats, String> {
+        self.db
+            .clear_gitlab_media_cache(include_offline.unwrap_or(false))
     }
 
     /// Reveals a generated `.xlsm` file or storage folder in Finder on macOS.

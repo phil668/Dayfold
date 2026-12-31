@@ -31,6 +31,8 @@ import {
   type CycleInput,
   type CycleRecord,
   type ExportHistoryRecord,
+  type GitLabIssueLinkInput,
+  type GitLabIssueLinkSummary,
   type IdeaChecklistItem,
   type IdeaImageAttachment,
   type IdeaInput,
@@ -304,6 +306,26 @@ const lastSyncedAt = signal<string | null>(null);
 const lastSyncError = signal<string | null>(null);
 let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let syncInFlight = false;
+let syncPending = false;
+let lastPushedCanonicalPayload: string | null = null;
+let onGitLabStoreEvent: ((kind: "synced" | "reopened") => void) | null = null;
+
+/** Internal accessor for sibling domain stores (`src/gitlab.ts`) sharing the single SQLite handle. */
+export function getNativeStore(): DayfoldStore {
+  return nativeStore;
+}
+
+/** Registers a callback notified when cloud sync merges or tests reopen the SQLite directory. */
+export function registerGitLabStoreHook(
+  fn: ((kind: "synced" | "reopened") => void) | null,
+) {
+  onGitLabStoreEvent = fn;
+}
+
+/** Refreshes the reactive workspace snapshot after a direct native DB mutation. */
+export function refreshWorkspaceSnapshot(options?: { skipAutoSync?: boolean }) {
+  refreshSnapshot(options);
+}
 
 if (!process.env.DAYFOLD_EPHEMERAL_TEST) {
   void Promise.all([
@@ -388,6 +410,10 @@ function scheduleAutoCloudSync() {
   if (isIsolatedTestEnv()) return;
   const cfg = cloudSyncConfig();
   if (!cfg.autoSync || !isCloudSyncConfigured(cfg)) return;
+  if (syncInFlight) {
+    syncPending = true;
+    return;
+  }
   if (autoSyncTimer !== null) {
     clearTimeout(autoSyncTimer);
   }
@@ -428,6 +454,8 @@ export function reopenStoreInDirectory(dir: string) {
     dismissedTemplateAdvisories.set({});
     lastRemindedDate.set(null);
   });
+  lastPushedCanonicalPayload = null;
+  onGitLabStoreEvent?.("reopened");
 }
 
 // --- Appearance, Language & i18n ---
@@ -494,6 +522,14 @@ export const workTypes = () => workspace().workTypes;
 export const systems = () => workspace().systems;
 export const storageDir = () => workspace().storageDir;
 export const lastBackupDate = () => workspace().lastBackupDate ?? null;
+export const gitlabLinkSummaries = (): GitLabIssueLinkSummary[] =>
+  workspace().gitlabLinks ?? [];
+export const gitlabLinkSummaryForIssue = (
+  issueId: string | null | undefined,
+): GitLabIssueLinkSummary | null =>
+  issueId
+    ? gitlabLinkSummaries().find((l) => l.issueId === issueId) ?? null
+    : null;
 
 /** True when running under automated tests or inside an iOS Simulator (prevents auto-syncing to real cloud). */
 export function isIsolatedTestEnv(): boolean {
@@ -645,6 +681,16 @@ export async function testCloudSyncCommand(): Promise<boolean> {
   }
 }
 
+function canonicalSyncFingerprint(payloadJson: string): string {
+  try {
+    const parsed = JSON.parse(payloadJson) as Record<string, unknown>;
+    delete parsed.exportedAt;
+    return JSON.stringify(parsed);
+  } catch {
+    return payloadJson;
+  }
+}
+
 export async function syncCloudNowCommand(options?: {
   silent?: boolean;
 }): Promise<boolean> {
@@ -655,27 +701,60 @@ export async function syncCloudNowCommand(options?: {
     }
     return false;
   }
-  if (syncInFlight) return false;
+  if (syncInFlight) {
+    syncPending = true;
+    return false;
+  }
   syncInFlight = true;
+  syncPending = false;
   cloudSyncState.set("syncing");
   lastSyncError.set(null);
   try {
     const remote = await pullRemoteSyncDocument(cfg);
     let mergedCount = 0;
+    let resolvedGitlabConflicts = 0;
     if (remote.payloadJson) {
       const report = nativeStore.mergeSyncPayloadJson(remote.payloadJson);
       mergedCount = report.totalApplied;
+      resolvedGitlabConflicts = report.resolvedGitlabConflicts ?? 0;
       refreshSnapshot({ skipAutoSync: true });
+      if (report.appliedGitlabLinks > 0 || resolvedGitlabConflicts > 0) {
+        onGitLabStoreEvent?.("synced");
+      }
     }
     const localPayload = nativeStore.exportSyncPayloadJson();
+    const localFp = canonicalSyncFingerprint(localPayload);
+    const remoteFp = remote.payloadJson
+      ? canonicalSyncFingerprint(remote.payloadJson)
+      : null;
+
+    // Avoid redundant push loops when local and remote snapshots are already identical.
+    if (
+      remoteFp !== null &&
+      localFp === remoteFp &&
+      lastPushedCanonicalPayload === localFp
+    ) {
+      if (remote.updatedAt) lastSyncedAt.set(remote.updatedAt);
+      cloudSyncState.set("synced");
+      if (!options?.silent) {
+        toast.success(t("sync.toastUpToDate"));
+      }
+      return true;
+    }
+
     const pushed = await pushRemoteSyncDocument(
       cfg,
       localPayload,
       remote.revision + 1,
     );
+    lastPushedCanonicalPayload = localFp;
     lastSyncedAt.set(pushed.updatedAt);
     cloudSyncState.set("synced");
-    if (!options?.silent) {
+    if (resolvedGitlabConflicts > 0) {
+      toast.info(
+        t("gitlab.conflictResolvedToast", { count: resolvedGitlabConflicts }),
+      );
+    } else if (!options?.silent) {
       toast.success(
         mergedCount > 0
           ? t("sync.toastDone", { count: mergedCount })
@@ -693,6 +772,10 @@ export async function syncCloudNowCommand(options?: {
     return false;
   } finally {
     syncInFlight = false;
+    if (syncPending) {
+      syncPending = false;
+      scheduleAutoCloudSync();
+    }
   }
 }
 
@@ -1384,6 +1467,10 @@ export function setShortcutsModalOpen(open: boolean) {
 }
 
 export function openAppearanceModal() {
+  if (iosNavBridge) {
+    iosNavBridge.openSettings();
+    return;
+  }
   appearanceModalOpen.set(true);
 }
 
@@ -1397,12 +1484,18 @@ export function setMobileDailySheetOpen(open: boolean) {
 
 // --- SQLite & XLSM mutations ---
 
-export function saveIssueCommand(input: IssueInput): IssueRecord {
+export function saveIssueCommand(
+  input: IssueInput,
+  gitlabLink?: GitLabIssueLinkInput | null,
+): IssueRecord {
   const isEdit = Boolean(input.id);
   const sourceIdeaId = !isEdit
     ? issueComposerState().prefill?.sourceIdeaId ?? null
     : null;
-  const saved = nativeStore.saveIssue(input);
+  const saved =
+    !isEdit && gitlabLink
+      ? nativeStore.createIssueWithGitlabLink(input, gitlabLink)
+      : nativeStore.saveIssue(input);
   if (sourceIdeaId) {
     try {
       nativeStore.setIdeaStatus(sourceIdeaId, "converted", saved.id);

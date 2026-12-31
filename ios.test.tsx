@@ -211,3 +211,234 @@ test("iOS Ideas tab captures an idea with title, body, and checklist via native 
   await app.waitFor("id:issue-title-input");
   expect(app.value("id:issue-title-input")).toBe("Mobile gesture audit");
 });
+
+const IOS_GITLAB_INSTANCE = "https://gitlab.example.com/gitlab";
+const IOS_GITLAB_URL =
+  "https://gitlab.example.com/gitlab/forms/buildpack/xbk_vue_romulus/-/issues/144";
+const IOS_GITLAB_ISSUE = {
+  id: 98765,
+  iid: 144,
+  project_id: 312,
+  title: "示例组件切换大小写后显示未更新",
+  description:
+    "- **现象**：键盘仍显示大写\n- 预期：显示小写\n\n[关联记录](../issues/67)\n\n![截图](/uploads/0123456789abcdef0123456789abcdef/demo.png)\n\n[视频](/uploads/fedcba9876543210fedcba9876543210/demo.mp4)",
+  state: "opened",
+  labels: ["Bug"],
+  assignees: [],
+  web_url: IOS_GITLAB_URL,
+  updated_at: "2026-12-29T08:00:00Z",
+};
+
+test("iOS iPhone compact GitLab settings subpage connects, tests, replaces credentials, clears cache, and disconnects", async () => {
+  const app = await open("./App.tsx", {
+    platform: "ios",
+    width: 390,
+    height: 844,
+    urlScheme: "dayfold://settings",
+    network: {
+      "GET https://gitlab.example.com/gitlab/api/v4/user": {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: { id: 7, username: "alice", name: "Alice Mobile" },
+      },
+    },
+  });
+
+  // Push GitLab subpage inside iOS Settings
+  await app.waitFor("id:ios-settings-gitlab-row");
+  await app.press("id:ios-settings-gitlab-row");
+  await app.waitFor("id:gitlab-settings-section");
+
+  // Test connection without saving, then save
+  await app.type("id:gitlab-instance-input", IOS_GITLAB_INSTANCE);
+  await app.type("id:gitlab-token-input", "glpat-ios-compact");
+  await app.press("id:gitlab-test-btn");
+  await app.waitFor("Connected as @alice");
+
+  await app.press("id:gitlab-save-btn");
+  await app.waitFor("id:gitlab-connected-card");
+  await app.waitFor("Connected · @alice");
+
+  // Replace credentials clears token if instance changes
+  await app.press("id:gitlab-replace-creds-btn");
+  await app.waitFor("id:gitlab-instance-input");
+  await app.type("id:gitlab-token-input", "temporary-secret");
+  await app.clear("id:gitlab-instance-input");
+  await app.type("id:gitlab-instance-input", "https://other.example.com/gitlab");
+  expect(app.value("id:gitlab-token-input")).toBe("");
+
+  // Cancel back to connected card, clear cache, then disconnect
+  await app.press("Cancel");
+  await app.waitFor("id:gitlab-connected-card");
+  await app.press("id:gitlab-clear-cache-btn");
+  await app.waitFor("Cleared GitLab local media cache");
+
+  app.onDialog(() => "Disconnect");
+  await app.press("id:gitlab-disconnect-btn");
+  await app.waitFor("id:gitlab-instance-input");
+});
+
+test("iOS iPhone compact & wide GitLab composer import guides unconfigured users to settings and renders detail cleanly", async () => {
+  // 1. Unconfigured iOS composer shows Open Settings shortcut and transitions cleanly to Settings -> GitLab
+  const app = await open("./App.tsx", {
+    platform: "ios",
+    width: 390,
+    height: 844,
+    urlScheme: "dayfold://new-issue",
+    network: {
+      "GET https://gitlab.example.com/gitlab/api/v4/user": {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: { id: 7, username: "alice", name: "Alice Mobile" },
+      },
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/forms%2Fbuildpack%2Fxbk_vue_romulus/issues/144":
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: IOS_GITLAB_ISSUE,
+        },
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/312/issues/144": {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: {
+          ...IOS_GITLAB_ISSUE,
+          state: "closed",
+          updated_at: "2026-12-30T11:00:00Z",
+        },
+      },
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/312/uploads/0123456789abcdef0123456789abcdef/demo.png":
+        {
+          status: 200,
+          headers: { "content-type": "image/png" },
+          body: "PNG_IOS_FIXTURE",
+        },
+    },
+  });
+
+  await app.waitFor("id:composer-import-gitlab-btn");
+  await app.press("id:composer-import-gitlab-btn");
+  await app.type("id:gitlab-url-input", IOS_GITLAB_URL);
+  await app.press("id:gitlab-preview-btn");
+  await app.waitFor("id:gitlab-preview-open-settings-btn");
+
+  // Pressing Open Settings closes the modal sheet and pushes Settings
+  await app.press("id:gitlab-preview-open-settings-btn");
+  await app.waitFor("id:ios-settings-gitlab-row");
+  await app.press("id:ios-settings-gitlab-row");
+  await app.type("id:gitlab-instance-input", IOS_GITLAB_INSTANCE);
+  await app.type("id:gitlab-token-input", "glpat-ios-compact");
+  await app.press("id:gitlab-save-btn");
+  await app.waitFor("id:gitlab-connected-card");
+
+  // 2. Full iOS round-trip: connect in Settings -> open Composer -> Import GitLab -> Detail (<=390pt) -> Refresh -> Disconnect -> Read cached snapshot without token
+  const flowApp = await open("./App.tsx", {
+    platform: "ios",
+    width: 390,
+    height: 844,
+    urlScheme: "dayfold://settings",
+    network: {
+      "GET https://gitlab.example.com/gitlab/api/v4/user": {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: { id: 7, username: "alice", name: "Alice Mobile" },
+      },
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/forms%2Fbuildpack%2Fxbk_vue_romulus/issues/144":
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: IOS_GITLAB_ISSUE,
+        },
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/312/issues/144": {
+        status: 200,
+        headers: { "content-type": "application/json" },
+        body: {
+          ...IOS_GITLAB_ISSUE,
+          state: "closed",
+          updated_at: "2026-12-30T11:00:00Z",
+        },
+      },
+      "GET https://gitlab.example.com/gitlab/api/v4/projects/312/uploads/0123456789abcdef0123456789abcdef/demo.png":
+        {
+          status: 200,
+          headers: { "content-type": "image/png" },
+          body: "PNG_IOS_FIXTURE",
+        },
+    },
+  });
+
+  // Connect on Work tab's Settings -> GitLab subpage
+  await flowApp.waitFor("id:ios-settings-gitlab-row");
+  await flowApp.press("id:ios-settings-gitlab-row");
+  await flowApp.type("id:gitlab-instance-input", IOS_GITLAB_INSTANCE);
+  await flowApp.type("id:gitlab-token-input", "glpat-ios-roundtrip");
+  await flowApp.press("id:gitlab-save-btn");
+  await flowApp.waitFor("id:gitlab-connected-card");
+
+  // Switch to Ideas tab (index 1) and open IOSIssueComposerSheet via Convert to issue
+  await flowApp.nativeEvent("id:ios-tabbar", "change", 1);
+  await flowApp.waitFor("id:ios-ideas-empty-new-btn");
+  await flowApp.press("id:ios-ideas-empty-new-btn");
+  await flowApp.type("id:ios-idea-title-input", "Seed for GitLab import");
+  await flowApp.press("id:ios-idea-submit-btn");
+  await flowApp.waitFor("Seed for GitLab import");
+  await flowApp.press("label:Convert to issue");
+
+  // Import GitLab #144 inside native IOSIssueComposerSheet
+  await flowApp.waitFor("id:composer-import-gitlab-btn");
+  await flowApp.press("id:composer-import-gitlab-btn");
+  await flowApp.type("id:gitlab-url-input", IOS_GITLAB_URL);
+  await flowApp.press("id:gitlab-preview-btn");
+  await flowApp.waitFor("id:gitlab-preview-card");
+  expect(flowApp.value("id:issue-title-input")).toBe(
+    "示例组件切换大小写后显示未更新",
+  );
+  await flowApp.press("id:issue-submit-btn");
+
+  // Detail view renders GitLab source within 390pt compact viewport (no left/right overflow!)
+  await flowApp.waitFor("id:gitlab-issue-content");
+  await flowApp.waitFor("forms/buildpack/xbk_vue_romulus #144");
+  const detailCard = flowApp.layout("id:gitlab-issue-content")!;
+  expect(detailCard).toBeDefined();
+  expect(detailCard.x).toBeGreaterThanOrEqual(0);
+  expect(detailCard.x + detailCard.width).toBeLessThanOrEqual(390);
+
+  const openExternalBtn = flowApp.layout("id:gitlab-open-external-btn")!;
+  expect(openExternalBtn).toBeDefined();
+  expect(openExternalBtn.x).toBeGreaterThanOrEqual(0);
+  expect(openExternalBtn.x + openExternalBtn.width).toBeLessThanOrEqual(390);
+
+  const projPath = flowApp.layout("id:gitlab-project-path")!;
+  expect(projPath).toBeDefined();
+  expect(projPath.x).toBeGreaterThanOrEqual(0);
+  expect(projPath.x + projPath.width).toBeLessThanOrEqual(390);
+
+  await flowApp.press("id:gitlab-refresh-btn");
+  await flowApp.waitFor("Closed");
+
+  // Switch back to Work tab (still on GitLab settings), disconnect credentials
+  await flowApp.nativeEvent("id:ios-tabbar", "change", 0);
+  await flowApp.waitFor("id:gitlab-disconnect-btn");
+  flowApp.onDialog(() => "Disconnect");
+  await flowApp.press("id:gitlab-disconnect-btn");
+  await flowApp.waitFor("id:gitlab-instance-input");
+
+  // Switch back to Ideas tab (still on Detail): cached snapshot stays readable with NO token!
+  await flowApp.nativeEvent("id:ios-tabbar", "change", 1);
+  await flowApp.waitFor("id:gitlab-issue-content");
+  await flowApp.waitFor("id:gitlab-hint-open-settings-btn");
+  await flowApp.waitFor("示例组件切换大小写后显示未更新");
+
+  // 3. Wide iPad-sized viewport (1024x768) renders GitLab Settings cleanly without clipping
+  const wideApp = await open("./App.tsx", {
+    platform: "ios",
+    width: 1024,
+    height: 768,
+    urlScheme: "dayfold://settings",
+  });
+  await wideApp.waitFor("id:ios-settings-gitlab-row");
+  await wideApp.press("id:ios-settings-gitlab-row");
+  await wideApp.waitFor("id:gitlab-settings-section");
+  const section = wideApp.layout("id:gitlab-settings-section")!;
+  expect(section).toBeDefined();
+  expect(section.x + section.width).toBeLessThanOrEqual(1024);
+});

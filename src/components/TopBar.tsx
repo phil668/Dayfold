@@ -1,5 +1,6 @@
 import { platform, Text, View } from "nsh";
 import { isAvailable as hasDesktopChrome, titleBar } from "nsh/desktop";
+import { openGitLabLinkModal } from "../gitlab";
 import {
   activeTemplate,
   closeIssueDetail,
@@ -9,6 +10,7 @@ import {
   currentPage,
   cycleById,
   deleteIssueCommand,
+  gitlabLinkSummaryForIssue,
   isRailOpen,
   isSidebarOpen,
   issueById,
@@ -180,6 +182,7 @@ export function TopBar() {
                     icon="ellipsis"
                     size="sm"
                     accessibilityLabel={t("issue.moreActions")}
+                    testID="detail-more-menu"
                     inTitleBar
                   />
                 }
@@ -188,6 +191,15 @@ export function TopBar() {
                   label={t("issue.editMenu")}
                   icon="pencil"
                   onSelect={() => openEditIssueModal(cur().id)}
+                />
+                <DropdownItem
+                  label={
+                    gitlabLinkSummaryForIssue(cur().id)
+                      ? t("gitlab.replaceLinkAction")
+                      : t("gitlab.linkExistingAction")
+                  }
+                  icon="git-branch"
+                  onSelect={() => openGitLabLinkModal(cur().id)}
                 />
                 <DropdownSeparator />
                 <DropdownItem

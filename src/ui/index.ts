@@ -10,6 +10,7 @@ export * from "./Dialog";
 export * from "./Icon";
 export * from "./Input";
 export * from "./Kanban";
+export * from "./MarkdownView";
 export * from "./Menu";
 export * from "./motion";
 export * from "./platform";

@@ -1,9 +1,11 @@
 import { Scroll, signal, Text, View } from "nsh";
+import { GitLabIssueContent } from "../components/GitLabIssueContent";
 import {
   currentIssueId,
   cycleById,
   formatDayHeading,
   formatHours,
+  gitlabLinkSummaryForIssue,
   issueById,
   labels,
   labelsForIssue,
@@ -75,17 +77,29 @@ export function IssueDetailView() {
             class="flex-1"
             contentClass={`${isMobileUI() ? "px-4 pt-4 pb-8" : "px-6 pt-7 pb-10"} gap-6`}
           >
-            {/* Issue title & description */}
+            {/* Issue title & local notes (clearly separated from GitLab original when linked) */}
             <View class="gap-3">
               <Text class="select-text text-2xl leading-8 font-semibold text-foreground">
                 {cur().title}
               </Text>
               <If when={cur().description.trim().length > 0}>
-                <Text class="select-text text-sm leading-6 text-text-secondary">
-                  {cur().description}
-                </Text>
+                <View class="gap-1">
+                  <If when={Boolean(gitlabLinkSummaryForIssue(cur().id))}>
+                    <Text class="text-xs font-medium text-muted-foreground">
+                      {t("gitlab.localNotesSection")}
+                    </Text>
+                  </If>
+                  <Text class="select-text text-sm leading-6 text-text-secondary">
+                    {cur().description}
+                  </Text>
+                </View>
               </If>
             </View>
+
+            {/* Linked GitLab Issue original snapshot (read-only Markdown + media) */}
+            <If when={Boolean(gitlabLinkSummaryForIssue(cur().id))}>
+              <GitLabIssueContent issueId={cur().id} variant="desktop" />
+            </If>
 
             {/* Properties table */}
             <View class="gap-2.5 border-y border-border-line py-5">

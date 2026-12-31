@@ -1,5 +1,15 @@
-import { signal, Text, View, type InputRef } from "nsh";
+import { cleanup, signal, Text, View, type InputRef } from "nsh";
 import { Input as BaseInput } from "nsh/base";
+import type {
+  GitLabDuplicateMatch,
+  GitLabRemoteIssueSnapshot,
+} from "dayfold-native";
+import {
+  openExistingDuplicateIssue,
+  previewGitLabIssueUrlCommand,
+  snapshotToLinkInput,
+  type ParsedGitLabError,
+} from "../../gitlab";
 import {
   activeCycle,
   currentObjectId,
@@ -20,7 +30,15 @@ import {
   statusLabel,
   t,
 } from "../../store";
-import { confirmAction, Icon, PriorityBars, ProjectDot, StatusGlyph } from "../../ui";
+import {
+  animateLayout,
+  confirmAction,
+  Icon,
+  PriorityBars,
+  ProjectDot,
+  StatusGlyph,
+} from "../../ui";
+import { GitLabUrlPreviewPanel } from "../GitLabIssueContent";
 import { notifyHaptic, selectionHaptic } from "../../ui/platform";
 import {
   IOSGroupedRow,
@@ -77,6 +95,39 @@ function IOSIssueComposerContent(props: {
   const projectPickerOpen = signal<boolean>(false);
   const cyclePickerOpen = signal<boolean>(false);
 
+  // Optional Import from GitLab step (new issue only)
+  const gitlabImportOpen = signal<boolean>(false);
+  const gitlabUrl = signal<string>("");
+  const gitlabFetching = signal<boolean>(false);
+  const gitlabPreview = signal<GitLabRemoteIssueSnapshot | null>(null);
+  const gitlabDuplicate = signal<GitLabDuplicateMatch | null>(null);
+  const gitlabError = signal<ParsedGitLabError | null>(null);
+  let gitlabFetchSeq = 0;
+
+  cleanup(() => {
+    gitlabFetchSeq += 1;
+  });
+
+  const handleFetchGitLab = async () => {
+    const seq = ++gitlabFetchSeq;
+    gitlabFetching.set(true);
+    gitlabError.set(null);
+    gitlabDuplicate.set(null);
+    const res = await previewGitLabIssueUrlCommand(gitlabUrl());
+    if (seq !== gitlabFetchSeq) return;
+    gitlabFetching.set(false);
+    gitlabPreview.set(res.snapshot);
+    gitlabDuplicate.set(res.duplicate);
+    gitlabError.set(res.error);
+    if (res.snapshot && !res.duplicate) {
+      title.set(res.snapshot.remoteTitle);
+      error.set(null);
+      notifyHaptic("success");
+    } else if (res.error) {
+      notifyHaptic("error");
+    }
+  };
+
   let descRef: InputRef | undefined;
 
   const selectedProject = () => projectById(projectId());
@@ -101,16 +152,24 @@ function IOSIssueComposerContent(props: {
     }
     submitting.set(true);
     try {
-      saveIssueCommand({
-        id: existing?.id ?? null,
-        title: trimmed,
-        description: description(),
-        projectId: projectId(),
-        cycleId: cycleId() === "__backlog__" ? null : cycleId(),
-        status: status(),
-        priority: priority(),
-        labelIds: selectedLabelIds(),
-      });
+      const snap = !existing ? gitlabPreview() : null;
+      if (snap && gitlabDuplicate()) {
+        submitting.set(false);
+        return;
+      }
+      saveIssueCommand(
+        {
+          id: existing?.id ?? null,
+          title: trimmed,
+          description: description(),
+          projectId: projectId(),
+          cycleId: cycleId() === "__backlog__" ? null : cycleId(),
+          status: status(),
+          priority: priority(),
+          labelIds: selectedLabelIds(),
+        },
+        snap ? snapshotToLinkInput(snap) : null,
+      );
       notifyHaptic("success");
     } catch (err) {
       error.set(err instanceof Error ? err.message : String(err));
@@ -200,6 +259,53 @@ function IOSIssueComposerContent(props: {
 
   return (
     <View class="gap-5">
+      {/* Optional Import from GitLab step (new issue only) */}
+      <If when={!existing}>
+        <IOSGroupedSection elevated>
+          <IOSGroupedRow
+            label={
+              gitlabImportOpen()
+                ? t("gitlab.cancelImport")
+                : t("gitlab.importFromGitLab")
+            }
+            labelTone="action"
+            value={
+              gitlabPreview() ? `#${gitlabPreview()!.iid}` : undefined
+            }
+            leading={<Icon name="git-branch" size="sm" tone="action" />}
+            separator={gitlabImportOpen()}
+            testID="composer-import-gitlab-btn"
+            onPress={() => {
+              selectionHaptic();
+              animateLayout();
+              gitlabImportOpen.update((v) => !v);
+            }}
+          />
+          <If when={gitlabImportOpen()}>
+            <View class="p-3.5">
+              <GitLabUrlPreviewPanel
+                url={gitlabUrl()}
+                onUrlChange={(val) => {
+                  gitlabUrl.set(val);
+                  gitlabError.set(null);
+                }}
+                fetching={gitlabFetching()}
+                preview={gitlabPreview()}
+                duplicate={gitlabDuplicate()}
+                error={gitlabError()}
+                onFetch={() => {
+                  void handleFetchGitLab();
+                }}
+                onOpenDuplicate={(dupIssueId) => {
+                  setIssueComposerOpen(false);
+                  openExistingDuplicateIssue(dupIssueId);
+                }}
+              />
+            </View>
+          </If>
+        </IOSGroupedSection>
+      </If>
+
       {/* Section 1: Title & Description grouped writing surface */}
       <IOSGroupedSection elevated>
         <View class="px-4 py-3">
